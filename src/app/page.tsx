@@ -40,7 +40,7 @@ interface Reminder {
   id?: string;
   days_before: number;
   status?: string;
-  scheduled_for?: string;
+  remind_on?: string;
 }
 
 interface Trial {
@@ -53,6 +53,7 @@ interface Trial {
   expiry_date: string;
   expiry_time?: string | null;
   payment_method?: string | null;
+  cancel_notes?: string | null;
   cancel_instructions?: string | null;
   status: TrialStatus;
   source?: string | null;
@@ -243,7 +244,7 @@ function downloadICS(trial: Trial) {
     `DTSTART:${toICS(alertStart)}`,
     `DTEND:${toICS(start)}`,
     `SUMMARY:Cancel ${trial.title} before ${formatINR(trial.amount)} charge`,
-    `DESCRIPTION:${(trial.cancel_instructions || 'Cancel before auto-renewal.').replace(/\n/g, '\\n')}`,
+    `DESCRIPTION:${((trial.cancel_notes || trial.cancel_instructions) || 'Cancel before auto-renewal.').replace(/\n/g, '\\n')}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ];
@@ -304,7 +305,7 @@ export default function TrialVaultPage() {
       const res = await fetch('/api/trials', { cache: 'no-store' });
       if (!res.ok) throw new Error('Failed to load trials');
       const data = await res.json();
-      const list: Trial[] = Array.isArray(data) ? data : data.trials ?? [];
+      const list: Trial[] = Array.isArray(data) ? data : data.data ?? data.trials ?? [];
       setTrials(list);
       setSelectedTrial((prev) =>
         prev ? list.find((t) => t.id === prev.id) ?? null : null
@@ -611,7 +612,7 @@ export default function TrialVaultPage() {
       expiry_date: trial.expiry_date,
       expiry_time: (trial.expiry_time || '23:59').slice(0, 5),
       payment_method: trial.payment_method || '',
-      cancel_instructions: trial.cancel_instructions || '',
+      cancel_instructions: (trial.cancel_notes || trial.cancel_instructions) || '',
     });
     setRawEmail('');
     setErrorMsg('');
@@ -1542,7 +1543,7 @@ export default function TrialVaultPage() {
                 How to Cancel
               </h3>
               <p className={`mt-1.5 rounded-xl border p-3.5 text-sm leading-relaxed ${surface}`}>
-                {selectedTrial.cancel_instructions || 'No cancellation instructions saved yet.'}
+                {(selectedTrial.cancel_notes || selectedTrial.cancel_instructions) || 'No cancellation instructions saved yet.'}
               </p>
             </div>
 
