@@ -1,0 +1,16 @@
+{
+  "name": "TrialVault — Free Trial Tracker",
+  "short_name": "TrialVault",
+  "description": "Track free trials and stop unwanted auto-renewals.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/globe.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -145,6 +145,8 @@ export default function TrialVaultPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(0);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [notifPerm, setNotifPerm] = useState<'default' | 'granted' | 'denied' | 'unsupported'>('default');
+  const notifiedRef = useRef<Set<string>>(new Set());
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -202,7 +204,7 @@ export default function TrialVaultPage() {
     }
   }
 
-  // Initial load + 1s live countdown ticker + 30s auto-sync from Supabase
+  // Initial load + 1s live countdown ticker + 30s auto-sync + Service Worker registration
   useEffect(() => {
     let active = true;
 
@@ -228,7 +230,16 @@ export default function TrialVaultPage() {
     }
 
     queueMicrotask(() => {
-      if (active) setNowMs(Date.now());
+      if (!active) return;
+      setNowMs(Date.now());
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setNotifPerm(Notification.permission);
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.register('/sw.js').catch(() => {});
+        }
+      } else {
+        setNotifPerm('unsupported');
+      }
     });
 
     load();
@@ -241,7 +252,7 @@ export default function TrialVaultPage() {
     };
   }, []);
 
-  // Eye-catching popup when ANY active trial has <= 2 minutes left
+  // Eye-catching in-app popup when ANY active trial has <= 2 minutes left
   const urgentTrial = useMemo(() => {
     if (!nowMs) return null;
     return (
@@ -252,6 +263,58 @@ export default function TrialVaultPage() {
       }) || null
     );
   }, [trials, nowMs, dismissedIds]);
+
+  // OS-level notification banner that appears OVER other apps (Windows, Mac, Android, iOS Home Screen)
+  useEffect(() => {
+    if (!urgentTrial || notifPerm !== 'granted') return;
+    if (notifiedRef.current.has(urgentTrial.id)) return;
+    notifiedRef.current.add(urgentTrial.id);
+
+    const title = `⏰ ${urgentTrial.title} charges ${formatINR(urgentTrial.amount)} soon!`;
+    const body =
+      urgentTrial.cancel_notes ||
+      `Cancel before auto-debit via ${urgentTrial.payment_method || 'Card / UPI'}.`;
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.ready
+        .then((reg) =>
+          reg.showNotification(title, {
+            body,
+            icon: '/globe.svg',
+            requireInteraction: true,
+            tag: urgentTrial.id,
+          })
+        )
+        .catch(() => new Notification(title, { body, requireInteraction: true }));
+    } else {
+      new Notification(title, { body, requireInteraction: true });
+    }
+  }, [urgentTrial, notifPerm]);
+
+  async function enableNotifications() {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      showToast('Notifications are not supported in this browser.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      showToast('Alerts enabled! You will be notified over other apps.');
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.ready : null;
+      if (reg) {
+        reg.showNotification('TrialVault Alerts Active', {
+          body: 'You will get a popup here whenever a trial is 2 minutes from charging.',
+          icon: '/globe.svg',
+        });
+      } else {
+        new Notification('TrialVault Alerts Active', {
+          body: 'You will get a popup here whenever a trial is 2 minutes from charging.',
+        });
+      }
+    } else {
+      showToast('Permission blocked. Allow notifications in browser site settings.');
+    }
+  }
 
   const kpis = useMemo(() => {
     const active = trials.filter((t) => t.status === 'active');
@@ -486,13 +549,25 @@ export default function TrialVaultPage() {
             </div>
           </div>
 
-          <button
-            onClick={openAddModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-medium shadow-sm transition shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Trial</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
+              <button
+                onClick={enableNotifications}
+                title="Enable OS notifications"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-medium transition"
+              >
+                <BellRing className="w-4 h-4 text-blue-600" />
+                <span className="hidden sm:inline">Enable Alerts</span>
+              </button>
+            )}
+            <button
+              onClick={openAddModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-medium shadow-sm transition shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Trial</span>
+            </button>
+          </div>
         </div>
       </header>
 
