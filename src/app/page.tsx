@@ -92,6 +92,7 @@ interface AppSettings {
 }
 
 const SETTINGS_STORAGE_KEY = 'trialvault_settings_v1';
+const SEEN_POPUPS_KEY = 'trialvault_seen_popups_v1';
 
 const DEFAULT_SETTINGS: AppSettings = {
   alertsEnabled: true,
@@ -348,6 +349,18 @@ export default function TrialVaultPage() {
         // ignore storage errors
       }
 
+      try {
+        const seenRaw = localStorage.getItem(SEEN_POPUPS_KEY);
+        if (seenRaw) {
+          const seen = JSON.parse(seenRaw) as { warn?: string[]; debit?: string[] };
+          if (Array.isArray(seen.warn)) setDismissedWarnIds(seen.warn);
+          if (Array.isArray(seen.debit)) setDismissedDebitIds(seen.debit);
+        }
+      } catch {
+        // ignore storage errors
+      }
+      seenLoadedRef.current = true;
+
       if (typeof window !== 'undefined') {
         if ('Notification' in window) {
           setNotifPermission(Notification.permission);
@@ -422,6 +435,18 @@ export default function TrialVaultPage() {
     },
     [settings.osNotifications, settings.soundEnabled]
   );
+
+  useEffect(() => {
+    if (!seenLoadedRef.current) return;
+    try {
+      localStorage.setItem(
+        SEEN_POPUPS_KEY,
+        JSON.stringify({ warn: dismissedWarnIds, debit: dismissedDebitIds })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [dismissedWarnIds, dismissedDebitIds]);
 
   const isPaused = nowMs > 0 && settings.pausedUntilMs > nowMs;
   const alertsActive =
