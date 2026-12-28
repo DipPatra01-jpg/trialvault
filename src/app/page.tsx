@@ -1,134 +1,186 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import {
-  AlertTriangle,
+  Bell,
   BellRing,
-  CalendarPlus,
-  ChevronRight,
-  Clock,
-  Cpu,
-  CreditCard,
-  Inbox,
-  Mail,
-  Pencil,
-  PlayCircle,
   Plus,
-  Search,
-  ShoppingBag,
-  Smartphone,
-  Sparkles,
-  TimerReset,
-  UploadCloud,
+  Trash2,
+  Edit3,
+  Calendar,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  RefreshCw,
   X,
+  Sparkles,
+  ShieldAlert,
+  Check,
+  Wallet,
 } from 'lucide-react';
 
-type Reminder = {
-  id: string;
-  days_before: number;
-  remind_on: string;
-  status: string;
-};
+type Category = 'ai_dev' | 'streaming' | 'shopping' | 'apps';
+type BillingCycle = 'monthly' | 'yearly' | 'weekly';
+type TrialStatus = 'active' | 'cancelled';
 
-type Trial = {
+interface Reminder {
+  id?: string;
+  days_before: number;
+  status?: string;
+  scheduled_for?: string;
+}
+
+interface Trial {
   id: string;
   title: string;
-  category: 'ai_dev' | 'streaming' | 'shopping' | 'apps';
+  category: Category;
   amount: number;
-  billing_cycle: 'monthly' | 'yearly' | 'weekly';
-  payment_method: string;
+  billing_cycle: BillingCycle;
   start_date: string;
   expiry_date: string;
-  expiry_time?: string;
-  source: string;
-  cancel_notes: string;
-  status: 'active' | 'cancelled';
+  expiry_time?: string | null;
+  payment_method?: string | null;
+  cancel_instructions?: string | null;
+  status: TrialStatus;
+  source?: string | null;
   reminders?: Reminder[];
+}
+
+interface FormState {
+  title: string;
+  category: Category;
+  amount: string;
+  billing_cycle: BillingCycle;
+  start_date: string;
+  expiry_date: string;
+  expiry_time: string;
+  payment_method: string;
+  cancel_instructions: string;
+}
+
+const CATEGORY_LABELS: Record<Category, string> = {
+  ai_dev: 'AI & Dev Tools',
+  streaming: 'Streaming',
+  shopping: 'Shopping',
+  apps: 'Apps & Utility',
 };
 
-const TODAY = () => new Date().toISOString().slice(0, 10);
+const CATEGORY_COLORS: Record<Category, string> = {
+  ai_dev: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
+  streaming: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  shopping: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  apps: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+};
 
-function getExpiryMs(trial: Trial): number {
-  const time =
-    trial.expiry_time && /^\d{2}:\d{2}$/.test(trial.expiry_time)
-      ? trial.expiry_time
-      : '23:59';
-  return new Date(`${trial.expiry_date}T${time}:00`).getTime();
+const CYCLE_SHORT: Record<BillingCycle, string> = {
+  monthly: '/mo',
+  yearly: '/yr',
+  weekly: '/wk',
+};
+
+const EMPTY_FORM: FormState = {
+  title: '',
+  category: 'apps',
+  amount: '',
+  billing_cycle: 'monthly',
+  start_date: '',
+  expiry_date: '',
+  expiry_time: '23:59',
+  payment_method: '',
+  cancel_instructions: '',
+};
+
+function getExpiryTimestamp(trial: Trial): number {
+  const timePart = (trial.expiry_time || '23:59').slice(0, 5);
+  const parsed = new Date(`${trial.expiry_date}T${timePart}:00`);
+  return Number.isNaN(parsed.getTime()) ? 0 : parsed.getTime();
 }
 
-function formatCountdown(msLeft: number): string {
-  if (msLeft <= 0) return 'Time up';
-  const totalSec = Math.floor(msLeft / 1000);
-  const days = Math.floor(totalSec / 86400);
-  const hrs = Math.floor((totalSec % 86400) / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-
-  if (days >= 1) return `${days}d ${hrs}h ${mins}m left`;
-  if (hrs >= 1) return `${hrs}h ${mins}m ${String(secs).padStart(2, '0')}s left`;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')} left`;
+function formatINR(amount: number): string {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+  }).format(amount);
 }
 
-function formatINR(num: number) {
-  return `₹${Number(num || 0).toLocaleString('en-IN')}`;
-}
-
-function formatDate(dateStr: string, timeStr?: string) {
-  if (!dateStr) return '-';
-  const base = new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-IN', {
+function formatDisplayDate(dateStr: string): string {
+  if (!dateStr) return '—';
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('en-IN', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
   });
-  return timeStr && timeStr !== '23:59' ? `${base}, ${timeStr}` : base;
 }
 
-function cycleSuffix(cycle: string) {
-  if (cycle === 'yearly') return '/yr';
-  if (cycle === 'weekly') return '/wk';
-  return '/mo';
+function formatDisplayTime(timeStr?: string | null): string {
+  if (!timeStr) return '11:59 PM';
+  const [hStr, mStr] = timeStr.slice(0, 5).split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h) || Number.isNaN(m)) return timeStr;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${suffix}`;
 }
 
-function categoryMeta(cat: string) {
-  if (cat === 'streaming') return { label: 'Streaming', Icon: PlayCircle, cls: 'bg-purple-50 text-purple-600' };
-  if (cat === 'shopping') return { label: 'Shopping', Icon: ShoppingBag, cls: 'bg-amber-50 text-amber-600' };
-  if (cat === 'apps') return { label: 'Apps & Fitness', Icon: Smartphone, cls: 'bg-emerald-50 text-emerald-600' };
-  return { label: 'AI & Dev Tools', Icon: Cpu, cls: 'bg-blue-50 text-blue-600' };
+function formatCountdown(ms: number): string {
+  if (ms <= 0) return 'Expired';
+  const totalSec = Math.floor(ms / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
+  return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
 }
 
-function downloadCalendarAlert(trial: Trial) {
-  const dateCompact = trial.expiry_date.replace(/-/g, '');
-  const desc = [
-    `Cancel ${trial.title} before auto-debit of ₹${trial.amount}/${trial.billing_cycle}.`,
-    trial.payment_method ? `Payment: ${trial.payment_method}` : '',
-    trial.cancel_notes ? `How to cancel: ${trial.cancel_notes}` : '',
-  ]
-    .filter(Boolean)
-    .join('\\n');
+function formatAgo(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s ago`;
+  const mins = Math.floor(totalSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 
-  const ics = [
+function downloadICS(trial: Trial) {
+  const timePart = (trial.expiry_time || '23:59').slice(0, 5);
+  const start = new Date(`${trial.expiry_date}T${timePart}:00`);
+  if (Number.isNaN(start.getTime())) return;
+  const alertStart = new Date(start.getTime() - 15 * 60 * 1000);
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const toICS = (d: Date) =>
+    `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(
+      d.getUTCHours()
+    )}${pad(d.getUTCMinutes())}00Z`;
+
+  const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//TrialVault//Free Trial Reminder//EN',
+    'PRODID:-//TrialVault//Trial Alert//EN',
     'BEGIN:VEVENT',
-    `UID:${trial.id}@trialvault.app`,
-    `DTSTART;VALUE=DATE:${dateCompact}`,
-    `SUMMARY:Cancel ${trial.title} Trial (₹${trial.amount})`,
-    `DESCRIPTION:${desc}`,
-    'BEGIN:VALARM',
-    'TRIGGER:-P1D',
-    'ACTION:DISPLAY',
-    `DESCRIPTION:${trial.title} auto-charges ₹${trial.amount} tomorrow!`,
-    'END:VALARM',
+    `UID:${trial.id}@trialvault`,
+    `DTSTAMP:${toICS(new Date())}`,
+    `DTSTART:${toICS(alertStart)}`,
+    `DTEND:${toICS(start)}`,
+    `SUMMARY:Cancel ${trial.title} before ${formatINR(trial.amount)} charge`,
+    `DESCRIPTION:${(trial.cancel_instructions || 'Cancel before auto-renewal.').replace(/\n/g, '\\n')}`,
     'END:VEVENT',
     'END:VCALENDAR',
-  ].join('\r\n');
+  ];
 
-  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${trial.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-reminder.ics`;
+  a.download = `${trial.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-trial.ics`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -136,1052 +188,1056 @@ function downloadCalendarAlert(trial: Trial) {
 export default function TrialVaultPage() {
   const [trials, setTrials] = useState<Trial[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('active');
-  const [selected, setSelected] = useState<Trial | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState(0);
-  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
-  const [notifPerm, setNotifPerm] = useState<'default' | 'granted' | 'denied' | 'unsupported'>('default');
+  const [filter, setFilter] = useState<'all' | 'active' | 'debited' | 'cancelled'>('all');
+
+  // Notifications
+  const [notifPermission, setNotifPermission] = useState<string>('default');
+  const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
   const notifiedRef = useRef<Set<string>>(new Set());
 
-  // Modal state
-  const [modalOpen, setModalOpen] = useState(false);
-  const [mode, setMode] = useState<'email' | 'upload'>('email');
-  const [emailText, setEmailText] = useState('');
-  const [file, setFile] = useState<File | null>(null);
+  // Popups & Modals
+  const [dismissedWarnIds, setDismissedWarnIds] = useState<Set<string>>(new Set());
+  const [dismissedDebitIds, setDismissedDebitIds] = useState<Set<string>>(new Set());
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [editingTrial, setEditingTrial] = useState<Trial | null>(null);
+  const [selectedTrial, setSelectedTrial] = useState<Trial | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Add / Extract Form
+  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [rawEmail, setRawEmail] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
-  // Add form state
-  const [form, setForm] = useState({
-    title: '',
-    category: 'ai_dev' as Trial['category'],
-    amount: '',
-    billing_cycle: 'monthly' as Trial['billing_cycle'],
-    payment_method: '',
-    start_date: '',
-    expiry_date: '',
-    expiry_time: '23:59',
-    cancel_notes: '',
-    source: 'Forwarded Email',
-  });
-
-  // Edit form state
-  const [editForm, setEditForm] = useState({
-    title: '',
-    category: 'ai_dev' as Trial['category'],
-    amount: '',
-    billing_cycle: 'monthly' as Trial['billing_cycle'],
-    payment_method: '',
-    expiry_date: '',
-    expiry_time: '23:59',
-    cancel_notes: '',
-  });
-
-  function showToast(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3200);
-  }
-
-  async function fetchTrials() {
+  const fetchTrials = useCallback(async (isSilent = false) => {
+    if (!isSilent) setRefreshing(true);
     try {
-      const res = await fetch('/api/trials');
-      const json = await res.json();
-      if (res.ok && Array.isArray(json.data)) {
-        setTrials(json.data);
-        setSelected((prev) =>
-          prev ? json.data.find((t: Trial) => t.id === prev.id) || null : null
-        );
-      }
-    } catch {
-      showToast('Failed to load trials from Supabase.');
+      const res = await fetch('/api/trials', { cache: 'no-store' });
+      if (!res.ok) throw new Error('Failed to load trials');
+      const data = await res.json();
+      const list: Trial[] = Array.isArray(data) ? data : data.trials ?? [];
+      setTrials(list);
+      setSelectedTrial((prev) =>
+        prev ? list.find((t) => t.id === prev.id) ?? null : null
+      );
+    } catch (err) {
+      console.error(err);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }
+  }, []);
 
-  // Initial load + 1s live countdown ticker + 30s auto-sync + Service Worker registration
+  // Init clock + service worker + notification permission
   useEffect(() => {
-    let active = true;
-
-    const tick = setInterval(() => {
-      if (active) setNowMs(Date.now());
-    }, 1000);
-
-    async function load() {
-      try {
-        const res = await fetch('/api/trials');
-        const json = await res.json();
-        if (active && res.ok && Array.isArray(json.data)) {
-          setTrials(json.data);
-          setSelected((prev) =>
-            prev ? json.data.find((t: Trial) => t.id === prev.id) || null : null
-          );
-        }
-      } catch {
-        if (active) showToast('Failed to load trials from Supabase.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
     queueMicrotask(() => {
-      if (!active) return;
       setNowMs(Date.now());
       if (typeof window !== 'undefined' && 'Notification' in window) {
-        setNotifPerm(Notification.permission);
-        if ('serviceWorker' in navigator) {
-          navigator.serviceWorker.register('/sw.js').catch(() => {});
-        }
-      } else {
-        setNotifPerm('unsupported');
+        setNotifPermission(Notification.permission);
       }
     });
 
-    load();
-    const poll = setInterval(load, 30_000);
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .register('/sw.js')
+        .then((reg) => {
+          swRegRef.current = reg;
+        })
+        .catch(() => {});
+    }
 
-    return () => {
-      active = false;
-      clearInterval(tick);
-      clearInterval(poll);
-    };
+    const tick = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(tick);
   }, []);
 
-  // Eye-catching in-app popup when ANY active trial has <= 2 minutes left
-  const urgentTrial = useMemo(() => {
-    if (!nowMs) return null;
-    return (
-      trials.find((t) => {
-        if (t.status !== 'active' || dismissedIds.includes(t.id)) return false;
-        const left = getExpiryMs(t) - nowMs;
-        return left > 0 && left <= 120_000;
-      }) || null
-    );
-  }, [trials, nowMs, dismissedIds]);
-
-  // OS-level notification banner that appears OVER other apps (Windows, Mac, Android, iOS Home Screen)
+  // Initial fetch + 30s auto-refresh
   useEffect(() => {
-    if (!urgentTrial || notifPerm !== 'granted') return;
-    if (notifiedRef.current.has(urgentTrial.id)) return;
-    notifiedRef.current.add(urgentTrial.id);
+    queueMicrotask(() => {
+      void fetchTrials(false);
+    });
+    const poll = setInterval(() => {
+      void fetchTrials(true);
+    }, 30000);
+    return () => clearInterval(poll);
+  }, [fetchTrials]);
 
-    const title = `⏰ ${urgentTrial.title} charges ${formatINR(urgentTrial.amount)} soon!`;
-    const body =
-      urgentTrial.cancel_notes ||
-      `Cancel before auto-debit via ${urgentTrial.payment_method || 'Card / UPI'}.`;
+  const sendOSNotification = useCallback(
+    async (title: string, body: string, tag: string) => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      if (Notification.permission !== 'granted') return;
 
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.ready
-        .then((reg) =>
-          reg.showNotification(title, {
-            body,
-            icon: '/globe.svg',
-            requireInteraction: true,
-            tag: urgentTrial.id,
-          })
-        )
-        .catch(() => new Notification(title, { body, requireInteraction: true }));
-    } else {
-      new Notification(title, { body, requireInteraction: true });
+      const options: NotificationOptions = {
+        body,
+        tag,
+        requireInteraction: true,
+        icon: '/favicon.ico',
+      };
+
+      try {
+        const reg =
+          swRegRef.current ||
+          ('serviceWorker' in navigator
+            ? await navigator.serviceWorker.ready
+            : null);
+        if (reg && 'showNotification' in reg) {
+          await reg.showNotification(title, options);
+        } else {
+          new Notification(title, options);
+        }
+      } catch {
+        try {
+          new Notification(title, options);
+        } catch {}
+      }
+    },
+    []
+  );
+
+  // Trigger OS notifications for <= 2 min warning AND auto-debited (<= 0)
+  useEffect(() => {
+    if (nowMs === 0 || notifPermission !== 'granted') return;
+
+    for (const trial of trials) {
+      if (trial.status !== 'active') continue;
+      const expiryMs = getExpiryTimestamp(trial);
+      if (!expiryMs) continue;
+      const msLeft = expiryMs - nowMs;
+
+      if (msLeft > 0 && msLeft <= 2 * 60 * 1000) {
+        const key = `${trial.id}:warn2m`;
+        if (!notifiedRef.current.has(key)) {
+          notifiedRef.current.add(key);
+          void sendOSNotification(
+            `⚠️ ${trial.title} ends in < 2 min!`,
+            `Cancel now or ${formatINR(trial.amount)} will be debited from ${
+              trial.payment_method || 'your account'
+            }.`,
+            key
+          );
+        }
+      } else if (msLeft <= 0) {
+        const key = `${trial.id}:debited`;
+        if (!notifiedRef.current.has(key)) {
+          notifiedRef.current.add(key);
+          void sendOSNotification(
+            `💸 ${formatINR(trial.amount)} Debited — ${trial.title}`,
+            `Not cancelled in time. ${formatINR(trial.amount)} has been debited from ${
+              trial.payment_method || 'your account'
+            }.`,
+            key
+          );
+        }
+      }
     }
-  }, [urgentTrial, notifPerm]);
+  }, [nowMs, trials, notifPermission, sendOSNotification]);
 
-  async function enableNotifications() {
+  const handleEnableAlerts = async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
-      showToast('Notifications are not supported in this browser.');
+      alert('Your browser does not support notifications.');
       return;
     }
     const perm = await Notification.requestPermission();
-    setNotifPerm(perm);
+    setNotifPermission(perm);
     if (perm === 'granted') {
-      showToast('Alerts enabled! You will be notified over other apps.');
-      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.ready : null;
-      if (reg) {
-        reg.showNotification('TrialVault Alerts Active', {
-          body: 'You will get a popup here whenever a trial is 2 minutes from charging.',
-          icon: '/globe.svg',
-        });
-      } else {
-        new Notification('TrialVault Alerts Active', {
-          body: 'You will get a popup here whenever a trial is 2 minutes from charging.',
-        });
-      }
-    } else {
-      showToast('Permission blocked. Allow notifications in browser site settings.');
+      await sendOSNotification(
+        'TrialVault Alerts Enabled',
+        'You will get alerts 2 minutes before expiry and immediately if a trial gets debited.',
+        'trialvault-test'
+      );
     }
-  }
+  };
 
-  const kpis = useMemo(() => {
-    const active = trials.filter((t) => t.status === 'active');
-    const cancelled = trials.filter((t) => t.status === 'cancelled');
-    const chargingSoon = nowMs
-      ? active.filter((t) => {
-          const left = getExpiryMs(t) - nowMs;
-          return left >= 0 && left <= 7 * 86400 * 1000;
-        }).length
-      : 0;
-    const atRisk = active.reduce((sum, t) => sum + Number(t.amount || 0), 0);
-    const saved = cancelled.reduce((sum, t) => sum + Number(t.amount || 0), 0);
-    return { activeCount: active.length, chargingSoon, atRisk, saved };
-  }, [trials, nowMs]);
+  const handleExtract = async () => {
+    if (!rawEmail.trim()) return;
+    setExtracting(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch('/api/trials/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: rawEmail }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Extraction failed');
+      const extracted = data.data ?? data;
+      setForm({
+        title: extracted.title || '',
+        category: extracted.category || 'apps',
+        amount: extracted.amount != null ? String(extracted.amount) : '',
+        billing_cycle: extracted.billing_cycle || 'monthly',
+        start_date: extracted.start_date || '',
+        expiry_date: extracted.expiry_date || '',
+        expiry_time: extracted.expiry_time || '23:59',
+        payment_method: extracted.payment_method || '',
+        cancel_instructions: extracted.cancel_instructions || '',
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Extraction failed');
+    } finally {
+      setExtracting(false);
+    }
+  };
 
-  const categoryCounts = useMemo(() => {
-    const pool = trials.filter((t) => statusFilter === 'all' || t.status === statusFilter);
-    return {
-      all: pool.length,
-      ai_dev: pool.filter((t) => t.category === 'ai_dev').length,
-      streaming: pool.filter((t) => t.category === 'streaming').length,
-      shopping: pool.filter((t) => t.category === 'shopping').length,
-      apps: pool.filter((t) => t.category === 'apps').length,
-    };
-  }, [trials, statusFilter]);
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.title.trim() || !form.expiry_date || !form.amount) {
+      setErrorMsg('Title, amount, and expiry date are required.');
+      return;
+    }
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      const payload = {
+        title: form.title.trim(),
+        category: form.category,
+        amount: Number(form.amount),
+        billing_cycle: form.billing_cycle,
+        start_date: form.start_date || form.expiry_date,
+        expiry_date: form.expiry_date,
+        expiry_time: form.expiry_time || '23:59',
+        payment_method: form.payment_method.trim() || null,
+        cancel_instructions: form.cancel_instructions.trim() || null,
+      };
 
-  const isDuplicateTitle = useMemo(() => {
-    const clean = form.title.trim().toLowerCase();
-    if (!clean) return false;
-    return trials.some((t) => t.status === 'active' && t.title.trim().toLowerCase() === clean);
-  }, [form.title, trials]);
+      const url = editingTrial ? `/api/trials/${editingTrial.id}` : '/api/trials';
+      const method = editingTrial ? 'PATCH' : 'POST';
 
-  const filteredTrials = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return trials.filter((t) => {
-      if (statusFilter !== 'all' && t.status !== statusFilter) return false;
-      if (category !== 'all' && t.category !== category) return false;
-      if (
-        q &&
-        !(
-          t.title.toLowerCase().includes(q) ||
-          (t.payment_method || '').toLowerCase().includes(q) ||
-          (t.cancel_notes || '').toLowerCase().includes(q)
-        )
-      ) {
-        return false;
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || 'Failed to save trial');
       }
-      return true;
-    });
-  }, [trials, search, category, statusFilter]);
 
-  function openAddModal() {
-    const now = TODAY();
+      setShowAddModal(false);
+      setEditingTrial(null);
+      setForm(EMPTY_FORM);
+      setRawEmail('');
+      await fetchTrials(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save trial');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleStatus = async (trial: Trial, nextStatus: TrialStatus) => {
+    try {
+      const res = await fetch(`/api/trials/${trial.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!res.ok) throw new Error('Failed to update status');
+      await fetchTrials(true);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      const res = await fetch(`/api/trials/${id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('Delete failed');
+      setConfirmDeleteId(null);
+      if (selectedTrial?.id === id) setSelectedTrial(null);
+      await fetchTrials(true);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const openEdit = (trial: Trial) => {
+    setEditingTrial(trial);
     setForm({
-      title: '',
-      category: 'ai_dev',
-      amount: '',
-      billing_cycle: 'monthly',
-      payment_method: '',
-      start_date: now,
-      expiry_date: now,
-      expiry_time: '23:59',
-      cancel_notes: '',
-      source: 'Forwarded Email',
-    });
-    setEmailText('');
-    setFile(null);
-    setMode('email');
-    setModalOpen(true);
-  }
-
-  function openDrawer(trial: Trial) {
-    setSelected(trial);
-    setConfirmDelete(false);
-    setEditing(false);
-    setEditForm({
       title: trial.title,
       category: trial.category,
       amount: String(trial.amount),
       billing_cycle: trial.billing_cycle,
-      payment_method: trial.payment_method || '',
+      start_date: trial.start_date,
       expiry_date: trial.expiry_date,
-      expiry_time: trial.expiry_time || '23:59',
-      cancel_notes: trial.cancel_notes || '',
+      expiry_time: (trial.expiry_time || '23:59').slice(0, 5),
+      payment_method: trial.payment_method || '',
+      cancel_instructions: trial.cancel_instructions || '',
     });
-  }
+    setRawEmail('');
+    setErrorMsg('');
+    setShowAddModal(true);
+  };
 
-  async function handleExtract() {
-    setExtracting(true);
-    try {
-      let res: Response;
-      if (mode === 'upload' && file) {
-        const fd = new FormData();
-        fd.append('file', file);
-        res = await fetch('/api/trials/extract', { method: 'POST', body: fd });
-      } else {
-        if (!emailText.trim()) {
-          showToast('Paste a trial email first.');
-          setExtracting(false);
-          return;
-        }
-        res = await fetch('/api/trials/extract', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: emailText }),
-        });
+  // Derived states
+  const activeTrials = trials.filter((t) => t.status === 'active');
+  const debitedTrials =
+    nowMs > 0
+      ? activeTrials.filter((t) => getExpiryTimestamp(t) - nowMs <= 0)
+      : [];
+  const upcomingActiveTrials =
+    nowMs > 0
+      ? activeTrials.filter((t) => getExpiryTimestamp(t) - nowMs > 0)
+      : activeTrials;
+  const cancelledTrials = trials.filter((t) => t.status === 'cancelled');
+
+  const totalAtRisk = upcomingActiveTrials.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+  const totalDebited = debitedTrials.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+
+  const urgentWarningPopup =
+    nowMs > 0
+      ? activeTrials.find((t) => {
+          const left = getExpiryTimestamp(t) - nowMs;
+          return left > 0 && left <= 2 * 60 * 1000 && !dismissedWarnIds.has(t.id);
+        }) ?? null
+      : null;
+
+  const debitedPopup =
+    nowMs > 0
+      ? debitedTrials.find((t) => !dismissedDebitIds.has(t.id)) ?? null
+      : null;
+
+  const duplicateWarning =
+    !editingTrial &&
+    form.title.trim().length > 1 &&
+    trials.some((t) => t.title.toLowerCase() === form.title.trim().toLowerCase());
+
+  const filteredTrials = trials
+    .filter((t) => {
+      if (filter === 'cancelled') return t.status === 'cancelled';
+      if (filter === 'debited') {
+        return t.status === 'active' && nowMs > 0 && getExpiryTimestamp(t) - nowMs <= 0;
       }
-
-      const json = await res.json();
-      if (!res.ok || !json.data) {
-        showToast(json.error || 'Extraction failed. Check your Gemini key.');
-        return;
+      if (filter === 'active') {
+        return t.status === 'active' && (nowMs === 0 || getExpiryTimestamp(t) - nowMs > 0);
       }
-
-      const d = json.data;
-      const now = TODAY();
-      setForm({
-        title: d.title || '',
-        category: d.category || 'ai_dev',
-        amount: String(d.amount ?? ''),
-        billing_cycle: d.billing_cycle || 'monthly',
-        payment_method: d.payment_method || '',
-        start_date: d.start_date || now,
-        expiry_date: d.expiry_date || now,
-        expiry_time: d.expiry_time || '23:59',
-        cancel_notes: d.cancel_notes || '',
-        source: mode === 'upload' ? 'Uploaded Screenshot' : 'Forwarded Email',
-      });
-      showToast(`Detected "${categoryMeta(d.category).label}" — review & save!`);
-    } catch {
-      showToast('Network error during extraction.');
-    } finally {
-      setExtracting(false);
-    }
-  }
-
-  async function handleSaveTrial(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      const res = await fetch('/api/trials', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...form,
-          amount: Number(form.amount || 0),
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        showToast(json.error || 'Failed to save trial.');
-        return;
-      }
-      setModalOpen(false);
-      await fetchTrials();
-      showToast(`Saved "${form.title}" with live countdown!`);
-    } catch {
-      showToast('Network error while saving.');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleSaveEdit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selected) return;
-    setSaving(true);
-    try {
-      const res = await fetch(`/api/trials/${selected.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...editForm,
-          amount: Number(editForm.amount || 0),
-        }),
-      });
-      if (!res.ok) {
-        showToast('Failed to update trial.');
-        return;
-      }
-      setEditing(false);
-      await fetchTrials();
-      showToast('Trial updated!');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleToggleStatus(trial: Trial) {
-    const nextStatus = trial.status === 'active' ? 'cancelled' : 'active';
-    const res = await fetch(`/api/trials/${trial.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    if (res.ok) {
-      await fetchTrials();
-      showToast(
-        nextStatus === 'cancelled'
-          ? `Marked cancelled — saved ${formatINR(trial.amount)}!`
-          : 'Reopened trial tracking.'
-      );
-    }
-  }
-
-  async function handleDelete(trial: Trial) {
-    if (!confirmDelete) {
-      setConfirmDelete(true);
-      return;
-    }
-    const res = await fetch(`/api/trials/${trial.id}`, { method: 'DELETE' });
-    if (res.ok) {
-      setSelected(null);
-      setConfirmDelete(false);
-      await fetchTrials();
-      showToast('Trial deleted.');
-    }
-  }
+      return true;
+    })
+    .sort((a, b) => getExpiryTimestamp(a) - getExpiryTimestamp(b));
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100">
       {/* Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shrink-0">
-              <TimerReset className="w-5 h-5" />
+      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
+              <ShieldAlert className="h-5 w-5" />
             </div>
-            <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-semibold leading-tight truncate">TrialVault</h1>
-              <p className="text-[11px] text-slate-500 hidden sm:block">Free Trial &amp; Auto-Renewal Tracker</p>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight">TrialVault</h1>
+              <p className="text-xs text-zinc-400">Free trial & auto-renewal tracker</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
-              <button
-                onClick={enableNotifications}
-                title="Enable OS notifications"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-medium transition"
-              >
-                <BellRing className="w-4 h-4 text-blue-600" />
-                <span className="hidden sm:inline">Enable Alerts</span>
-              </button>
-            )}
+          <div className="flex items-center gap-2">
             <button
-              onClick={openAddModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm font-medium shadow-sm transition shrink-0"
+              onClick={() => void fetchTrials(false)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+              title="Refresh trials"
             >
-              <Plus className="w-4 h-4" />
-              <span>Add Trial</span>
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              Sync
+            </button>
+
+            <button
+              onClick={handleEnableAlerts}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                notifPermission === 'granted'
+                  ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+              }`}
+            >
+              {notifPermission === 'granted' ? (
+                <>
+                  <BellRing className="h-3.5 w-3.5" />
+                  Alerts On
+                </>
+              ) : (
+                <>
+                  <Bell className="h-3.5 w-3.5" />
+                  Enable Alerts
+                </>
+              )}
+            </button>
+
+            <button
+              onClick={() => {
+                setEditingTrial(null);
+                setForm(EMPTY_FORM);
+                setRawEmail('');
+                setErrorMsg('');
+                setShowAddModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Trial
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5 sm:space-y-6">
-        {/* KPIs */}
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm flex items-start justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Charging Soon (≤ 7d)</p>
-              <p className="mt-1.5 text-2xl sm:text-3xl font-bold">{kpis.chargingSoon}</p>
-              <p className="mt-1 text-xs text-amber-600 font-medium">Cancel before auto-debit</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-              <Clock className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm flex items-start justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Active Free Trials</p>
-              <p className="mt-1.5 text-2xl sm:text-3xl font-bold">{kpis.activeCount}</p>
-              <p className="mt-1 text-xs text-emerald-600 font-medium">Saved {formatINR(kpis.saved)} by cancelling</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-              <Sparkles className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm flex items-start justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">At-Risk Auto-Charges</p>
-              <p className="mt-1.5 text-2xl sm:text-3xl font-bold">{formatINR(kpis.atRisk)}</p>
-              <p className="mt-1 text-xs text-rose-600 font-medium">If left uncancelled</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-              <CreditCard className="w-5 h-5" />
-            </div>
-          </div>
-        </section>
-
-        {/* Filters */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-sm space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by app, plan, card/UPI..."
-                className="w-full pl-10 pr-4 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-              />
-            </div>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="text-sm bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
-            >
-              <option value="active">Active Trials</option>
-              <option value="all">All Trials</option>
-              <option value="cancelled">Cancelled / Saved</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1">
-            {[
-              { id: 'all', label: `All (${categoryCounts.all})` },
-              { id: 'ai_dev', label: `AI & Dev (${categoryCounts.ai_dev})` },
-              { id: 'streaming', label: `Streaming (${categoryCounts.streaming})` },
-              { id: 'shopping', label: `Shopping (${categoryCounts.shopping})` },
-              { id: 'apps', label: `Apps & Fitness (${categoryCounts.apps})` },
-            ].map((c) => (
-              <button
-                key={c.id}
-                onClick={() => setCategory(c.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition ${
-                  category === c.id
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {c.label}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* List */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-700">Upcoming Auto-Charge Deadlines</h2>
-            <span className="text-xs text-slate-500">{filteredTrials.length} shown</span>
-          </div>
-
-          {loading ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              Loading your trials from Supabase...
-            </div>
-          ) : filteredTrials.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
-              <Inbox className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-              <p className="text-sm font-medium text-slate-800">No matching trials found</p>
-              <p className="text-xs text-slate-500 mt-1">Clear filters or click &ldquo;Add Trial&rdquo; to track a new one.</p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {filteredTrials.map((trial) => {
-                const meta = categoryMeta(trial.category);
-                const Icon = meta.Icon;
-                const msLeft = nowMs ? getExpiryMs(trial) - nowMs : 0;
-                const isCritical = trial.status === 'active' && msLeft > 0 && msLeft <= 120_000;
-                const badgeText =
-                  trial.status === 'cancelled'
-                    ? 'Cancelled (Saved)'
-                    : !nowMs
-                    ? 'Calculating...'
-                    : formatCountdown(msLeft);
-
-                const badgeCls =
-                  trial.status === 'cancelled'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : msLeft <= 0
-                    ? 'bg-rose-100 text-rose-800 border-rose-300'
-                    : isCritical
-                    ? 'bg-rose-600 text-white border-rose-600 animate-pulse shadow-sm'
-                    : msLeft <= 3 * 86400 * 1000
-                    ? 'bg-rose-50 text-rose-700 border-rose-200'
-                    : msLeft <= 7 * 86400 * 1000
-                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                    : 'bg-slate-100 text-slate-700 border-slate-200';
-
-                return (
-                  <button
-                    key={trial.id}
-                    onClick={() => openDrawer(trial)}
-                    className={`w-full text-left rounded-2xl border p-3.5 sm:p-4 shadow-sm transition flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 ${
-                      isCritical
-                        ? 'border-rose-400 bg-rose-50/70 hover:bg-rose-50'
-                        : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className={`w-10 h-10 rounded-xl ${meta.cls} flex items-center justify-center shrink-0`}>
-                        <Icon className="w-5 h-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">{trial.title}</p>
-                        <p className="text-xs text-slate-500 truncate mt-0.5">
-                          {formatINR(trial.amount)}
-                          {cycleSuffix(trial.billing_cycle)} • {trial.payment_method || 'Card / UPI'} • {meta.label}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pl-13 sm:pl-0">
-                      <span className="text-xs text-slate-400">Ends {formatDate(trial.expiry_date, trial.expiry_time)}</span>
-                      <span className={`px-2.5 py-1 rounded-full text-xs font-mono font-semibold border ${badgeCls}`}>{badgeText}</span>
-                      <ChevronRight className="w-4 h-4 text-slate-400 hidden sm:block" />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </main>
-
-      {/* EYE-CATCHING <= 2 MINUTE URGENT POPUP */}
-      {urgentTrial && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-rose-950/70 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-3xl bg-gradient-to-br from-rose-600 via-red-600 to-amber-500 p-[3px] shadow-2xl animate-pulse">
-            <div className="rounded-[21px] bg-white p-6 text-center space-y-4">
-              <div className="w-16 h-16 mx-auto rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
-                <BellRing className="w-8 h-8 animate-bounce" />
+      <main className="mx-auto max-w-6xl px-4 py-6 space-y-6">
+        {/* Debited Warning Banner */}
+        {debitedTrials.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-500/50 bg-red-950/50 p-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-500/20 text-red-400">
+                <Wallet className="h-5 w-5" />
               </div>
               <div>
-                <p className="text-xs font-bold uppercase tracking-widest text-rose-600">
-                  Final Countdown Alert
+                <p className="text-sm font-bold text-red-200">
+                  {formatINR(totalDebited)} debited from your account ({debitedTrials.length}{' '}
+                  {debitedTrials.length === 1 ? 'trial' : 'trials'} not cancelled on time)
                 </p>
-                <h2 className="mt-1 text-xl font-extrabold text-slate-900">
-                  {urgentTrial.title}
-                </h2>
-                <p className="mt-1 text-sm text-slate-600">
-                  Auto-debits <span className="font-bold text-slate-900">{formatINR(urgentTrial.amount)}</span> via{' '}
-                  {urgentTrial.payment_method || 'Card / UPI'} in:
+                <p className="text-xs text-red-300/80">
+                  {debitedTrials
+                    .map(
+                      (t) =>
+                        `${t.title} (${formatINR(t.amount)} via ${
+                          t.payment_method || 'saved account'
+                        })`
+                    )
+                    .join(' • ')}
                 </p>
-              </div>
-
-              <div className="py-3 px-4 rounded-2xl bg-rose-50 border border-rose-200 font-mono text-4xl font-black text-rose-600 tracking-wider">
-                {formatCountdown(getExpiryMs(urgentTrial) - nowMs)}
-              </div>
-
-              {urgentTrial.cancel_notes && (
-                <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
-                  {urgentTrial.cancel_notes}
-                </p>
-              )}
-
-              <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                <button
-                  onClick={() => handleToggleStatus(urgentTrial)}
-                  className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm"
-                >
-                  Mark Cancelled (Save {formatINR(urgentTrial.amount)})
-                </button>
-                <button
-                  onClick={() => setDismissedIds((prev) => [...prev, urgentTrial.id])}
-                  className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium"
-                >
-                  Dismiss
-                </button>
               </div>
             </div>
+            <button
+              onClick={() => setFilter('debited')}
+              className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500"
+            >
+              View Debited
+            </button>
+          </div>
+        )}
+
+        {/* Stats */}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+            <p className="text-xs text-zinc-400">Active Trials</p>
+            <p className="mt-1 text-2xl font-bold">{upcomingActiveTrials.length}</p>
+          </div>
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+            <p className="text-xs text-zinc-400">At Risk</p>
+            <p className="mt-1 text-2xl font-bold text-amber-300">{formatINR(totalAtRisk)}</p>
+          </div>
+          <div className="rounded-2xl border border-red-900/60 bg-red-950/25 p-4">
+            <p className="text-xs text-red-300/80">Debited (Missed)</p>
+            <p className="mt-1 text-2xl font-bold text-red-400">{formatINR(totalDebited)}</p>
+          </div>
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+            <p className="text-xs text-zinc-400">Cancelled & Safe</p>
+            <p className="mt-1 text-2xl font-bold text-emerald-400">{cancelledTrials.length}</p>
+          </div>
+        </div>
+
+        {/* Filter Tabs */}
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { key: 'all', label: `All (${trials.length})` },
+              { key: 'active', label: `Active (${upcomingActiveTrials.length})` },
+              { key: 'debited', label: `Debited (${debitedTrials.length})` },
+              { key: 'cancelled', label: `Cancelled (${cancelledTrials.length})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              onClick={() => setFilter(tab.key)}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                filter === tab.key
+                  ? tab.key === 'debited'
+                    ? 'bg-red-600 text-white'
+                    : 'bg-indigo-600 text-white'
+                  : 'border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Trial Grid */}
+        {loading ? (
+          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-12 text-center text-sm text-zinc-400">
+            Loading your trials…
+          </div>
+        ) : filteredTrials.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
+            <p className="text-sm font-medium text-zinc-300">No trials in this view</p>
+            <p className="mt-1 text-xs text-zinc-500">
+              Add a trial manually or wait for Gmail Auto-Sync.
+            </p>
+          </div>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredTrials.map((trial) => {
+              const expiryMs = getExpiryTimestamp(trial);
+              const msLeft = nowMs > 0 ? expiryMs - nowMs : 1;
+              const isDebited = trial.status === 'active' && nowMs > 0 && msLeft <= 0;
+              const isUrgent =
+                trial.status === 'active' && nowMs > 0 && msLeft > 0 && msLeft <= 2 * 60 * 1000;
+              const isCancelled = trial.status === 'cancelled';
+
+              return (
+                <div
+                  key={trial.id}
+                  onClick={() => setSelectedTrial(trial)}
+                  className={`cursor-pointer rounded-2xl border p-4 transition ${
+                    isDebited
+                      ? 'border-red-500/60 bg-red-950/30 hover:border-red-400'
+                      : isUrgent
+                      ? 'animate-pulse border-amber-400/80 bg-amber-950/30'
+                      : isCancelled
+                      ? 'border-zinc-800/70 bg-zinc-900/40 opacity-75'
+                      : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span
+                      className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                        CATEGORY_COLORS[trial.category] || CATEGORY_COLORS.apps
+                      }`}
+                    >
+                      {CATEGORY_LABELS[trial.category] || 'Apps'}
+                    </span>
+
+                    {isDebited ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                        <Wallet className="h-3 w-3" />
+                        AUTO-DEBITED
+                      </span>
+                    ) : isCancelled ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                        <CheckCircle2 className="h-3 w-3" />
+                        Cancelled
+                      </span>
+                    ) : (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          isUrgent
+                            ? 'bg-amber-500 text-zinc-950'
+                            : 'bg-zinc-800 text-zinc-200'
+                        }`}
+                      >
+                        <Clock className="h-3 w-3" />
+                        {nowMs > 0 ? formatCountdown(msLeft) : '—'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-3">
+                    <h3 className="text-base font-bold text-zinc-100">{trial.title}</h3>
+                    <p className="mt-0.5 text-lg font-extrabold text-white">
+                      {formatINR(trial.amount)}
+                      <span className="ml-0.5 text-xs font-medium text-zinc-400">
+                        {CYCLE_SHORT[trial.billing_cycle] || '/mo'}
+                      </span>
+                    </p>
+                  </div>
+
+                  {isDebited ? (
+                    <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/60 p-2.5 text-xs text-red-200">
+                      <p className="font-semibold">
+                        {formatINR(trial.amount)} debited from{' '}
+                        {trial.payment_method || 'your account'}
+                      </p>
+                      <p className="mt-0.5 text-red-300/80">
+                        Missed deadline {formatAgo(Math.abs(msLeft))} (
+                        {formatDisplayDate(trial.expiry_date)} at{' '}
+                        {formatDisplayTime(trial.expiry_time)})
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="mt-3 space-y-1 text-xs text-zinc-400">
+                      <p>
+                        Auto-charge:{' '}
+                        <span className="text-zinc-200">
+                          {formatDisplayDate(trial.expiry_date)} at{' '}
+                          {formatDisplayTime(trial.expiry_time)}
+                        </span>
+                      </p>
+                      {trial.payment_method && (
+                        <p className="flex items-center gap-1.5">
+                          <CreditCard className="h-3.5 w-3.5 text-zinc-500" />
+                          <span className="truncate">{trial.payment_method}</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    className="mt-4 flex items-center gap-2 border-t border-zinc-800/80 pt-3"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {!isCancelled ? (
+                      <button
+                        onClick={() => void handleToggleStatus(trial, 'cancelled')}
+                        className="flex-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                      >
+                        {isDebited ? 'Mark Refunded / Cancelled' : 'Mark Cancelled'}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => void handleToggleStatus(trial, 'active')}
+                        className="flex-1 rounded-lg border border-zinc-700 bg-zinc-800 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-700"
+                      >
+                        Restore Active
+                      </button>
+                    )}
+
+                    <button
+                      onClick={() => openEdit(trial)}
+                      className="rounded-lg border border-zinc-700 bg-zinc-800 p-1.5 text-zinc-300 hover:bg-zinc-700"
+                      title="Edit trial"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      onClick={() => downloadICS(trial)}
+                      className="rounded-lg border border-zinc-700 bg-zinc-800 p-1.5 text-zinc-300 hover:bg-zinc-700"
+                      title="Download calendar reminder"
+                    >
+                      <Calendar className="h-3.5 w-3.5" />
+                    </button>
+
+                    {confirmDeleteId === trial.id ? (
+                      <button
+                        onClick={() => void handleDelete(trial.id)}
+                        className="rounded-lg bg-red-600 px-2 py-1.5 text-[11px] font-bold text-white hover:bg-red-500"
+                      >
+                        Confirm
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => setConfirmDeleteId(trial.id)}
+                        className="rounded-lg border border-zinc-700 bg-zinc-800 p-1.5 text-red-400 hover:bg-red-950/60"
+                        title="Delete trial"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </main>
+
+      {/* Money Debited Popup (takes priority over 2-min warning) */}
+      {debitedPopup && (
+        <div className="fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm rounded-2xl border-2 border-red-500 bg-zinc-950 p-4 shadow-2xl shadow-red-950/80">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 text-red-400">
+              <Wallet className="h-5 w-5" />
+              <span className="text-sm font-extrabold uppercase tracking-wide">
+                Money Debited!
+              </span>
+            </div>
+            <button
+              onClick={() =>
+                setDismissedDebitIds((prev) => new Set(prev).add(debitedPopup.id))
+              }
+              className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <p className="mt-2 text-sm text-zinc-200">
+            <span className="font-bold text-red-300">{formatINR(debitedPopup.amount)}</span> has
+            been debited from{' '}
+            <span className="font-semibold text-white">
+              {debitedPopup.payment_method || 'your account'}
+            </span>{' '}
+            because <span className="font-semibold text-white">{debitedPopup.title}</span> was not
+            cancelled before {formatDisplayTime(debitedPopup.expiry_time)}.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button
+              onClick={() => void handleToggleStatus(debitedPopup, 'cancelled')}
+              className="flex-1 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              Mark Cancelled / Refunded
+            </button>
+            <button
+              onClick={() => {
+                setSelectedTrial(debitedPopup);
+                setDismissedDebitIds((prev) => new Set(prev).add(debitedPopup.id));
+              }}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+            >
+              Details
+            </button>
           </div>
         </div>
       )}
 
-      {/* Add Trial Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-slate-900/50 backdrop-blur-sm">
-          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-semibold">Add &amp; Extract Free Trial</h3>
-                <p className="text-xs text-slate-500">Live countdown + smart web category lookup</p>
-              </div>
-              <button onClick={() => setModalOpen(false)} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100">
-                <X className="w-5 h-5" />
-              </button>
+      {/* <= 2 Min Urgent Warning Popup */}
+      {!debitedPopup && urgentWarningPopup && (
+        <div className="fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm animate-bounce rounded-2xl border-2 border-amber-400 bg-zinc-950 p-4 shadow-2xl shadow-amber-950/70">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 text-amber-400">
+              <AlertTriangle className="h-5 w-5" />
+              <span className="text-sm font-extrabold uppercase tracking-wide">
+                Cancel Now!
+              </span>
             </div>
-
-            <div className="p-5 overflow-y-auto space-y-4">
-              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
-                <button
-                  onClick={() => setMode('email')}
-                  className={`py-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 ${
-                    mode === 'email' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                  }`}
-                >
-                  <Mail className="w-3.5 h-3.5" /> Paste Email
-                </button>
-                <button
-                  onClick={() => setMode('upload')}
-                  className={`py-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 ${
-                    mode === 'upload' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                  }`}
-                >
-                  <UploadCloud className="w-3.5 h-3.5" /> Upload Screenshot
-                </button>
-              </div>
-
-              {mode === 'email' ? (
-                <textarea
-                  rows={4}
-                  value={emailText}
-                  onChange={(e) => setEmailText(e.target.value)}
-                  placeholder="Paste your 'Welcome to your free trial' email here..."
-                  className="w-full p-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                />
-              ) : (
-                <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-xl p-5 cursor-pointer hover:border-blue-400">
-                  <UploadCloud className="w-6 h-6 text-blue-500 mb-1.5" />
-                  <span className="text-xs font-medium text-slate-700 text-center">
-                    {file ? file.name : 'Choose a screenshot (JPG/PNG) or PDF'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*,.pdf"
-                    className="hidden"
-                    onChange={(e) => setFile(e.target.files?.[0] || null)}
-                  />
-                </label>
-              )}
-
-              <button
-                onClick={handleExtract}
-                disabled={extracting}
-                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium flex items-center justify-center gap-1.5"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-blue-300" />
-                {extracting ? 'Extracting with Gemini...' : 'Extract Trial Details with AI'}
-              </button>
-
-              {isDuplicateTitle && (
-                <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>An active trial with this name already exists.</span>
-                </div>
-              )}
-
-              <form onSubmit={handleSaveTrial} className="space-y-3 pt-2 border-t border-slate-200">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Service Name *</label>
-                    <input
-                      required
-                      value={form.title}
-                      onChange={(e) => setForm({ ...form, title: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
-                    <select
-                      value={form.category}
-                      onChange={(e) => setForm({ ...form, category: e.target.value as Trial['category'] })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white"
-                    >
-                      <option value="ai_dev">AI &amp; Dev Tools</option>
-                      <option value="streaming">Streaming</option>
-                      <option value="shopping">Shopping</option>
-                      <option value="apps">Apps &amp; Fitness</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Amount (₹) *</label>
-                    <input
-                      type="number"
-                      min="0"
-                      required
-                      value={form.amount}
-                      onChange={(e) => setForm({ ...form, amount: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Cycle</label>
-                    <select
-                      value={form.billing_cycle}
-                      onChange={(e) => setForm({ ...form, billing_cycle: e.target.value as Trial['billing_cycle'] })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white"
-                    >
-                      <option value="monthly">Monthly</option>
-                      <option value="yearly">Yearly</option>
-                      <option value="weekly">Weekly</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Payment</label>
-                    <input
-                      value={form.payment_method}
-                      onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
-                      placeholder="UPI / Card"
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Start Date *</label>
-                    <input
-                      type="date"
-                      required
-                      value={form.start_date}
-                      onChange={(e) => setForm({ ...form, start_date: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">End Date *</label>
-                    <input
-                      type="date"
-                      required
-                      value={form.expiry_date}
-                      onChange={(e) => setForm({ ...form, expiry_date: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                  <div className="col-span-2 sm:col-span-1">
-                    <label className="block text-xs font-medium text-slate-700 mb-1">End Time</label>
-                    <input
-                      type="time"
-                      value={form.expiry_time}
-                      onChange={(e) => setForm({ ...form, expiry_time: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">How to Cancel</label>
-                  <input
-                    value={form.cancel_notes}
-                    onChange={(e) => setForm({ ...form, cancel_notes: e.target.value })}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                  />
-                </div>
-
-                <div className="pt-2 flex justify-end gap-2">
-                  <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 rounded-xl text-sm text-slate-600 hover:bg-slate-100">
-                    Cancel
-                  </button>
-                  <button type="submit" disabled={saving} className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium">
-                    {saving ? 'Saving...' : 'Save Trial'}
-                  </button>
-                </div>
-              </form>
-            </div>
+            <button
+              onClick={() =>
+                setDismissedWarnIds((prev) => new Set(prev).add(urgentWarningPopup.id))
+              }
+              className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <p className="mt-2 text-sm text-zinc-200">
+            <span className="font-bold text-white">{urgentWarningPopup.title}</span> expires in{' '}
+            <span className="font-bold text-amber-300">
+              {formatCountdown(getExpiryTimestamp(urgentWarningPopup) - nowMs)}
+            </span>
+            . Cancel now or{' '}
+            <span className="font-bold text-red-300">
+              {formatINR(urgentWarningPopup.amount)}
+            </span>{' '}
+            will be debited from {urgentWarningPopup.payment_method || 'your account'}.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button
+              onClick={() => void handleToggleStatus(urgentWarningPopup, 'cancelled')}
+              className="flex-1 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              I Cancelled It
+            </button>
+            <button
+              onClick={() => setSelectedTrial(urgentWarningPopup)}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+            >
+              How to Cancel
+            </button>
           </div>
         </div>
       )}
 
       {/* Detail Drawer */}
-      {selected && (
+      {selectedTrial && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex justify-end"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setSelected(null);
-          }}
+          className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-xs"
+          onClick={() => setSelectedTrial(null)}
         >
-          <aside className="w-full max-w-md bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[11px] font-semibold text-blue-600 uppercase">{categoryMeta(selected.category).label}</p>
-                <h3 className="text-base font-semibold truncate">{selected.title}</h3>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  onClick={() => setEditing(!editing)}
-                  title="Edit trial"
-                  className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+          <div
+            className="h-full w-full max-w-md overflow-y-auto border-l border-zinc-800 bg-zinc-950 p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span
+                  className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                    CATEGORY_COLORS[selectedTrial.category] || CATEGORY_COLORS.apps
+                  }`}
                 >
-                  <Pencil className="w-4 h-4" />
-                </button>
-                <button onClick={() => setSelected(null)} className="p-2 rounded-lg text-slate-400 hover:bg-slate-100">
-                  <X className="w-5 h-5" />
-                </button>
+                  {CATEGORY_LABELS[selectedTrial.category] || 'Apps'}
+                </span>
+                <h2 className="mt-2 text-xl font-bold">{selectedTrial.title}</h2>
+                <p className="text-lg font-extrabold text-indigo-300">
+                  {formatINR(selectedTrial.amount)}
+                  <span className="text-xs font-normal text-zinc-400">
+                    {CYCLE_SHORT[selectedTrial.billing_cycle] || '/mo'}
+                  </span>
+                </p>
+              </div>
+              <button
+                onClick={() => setSelectedTrial(null)}
+                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {selectedTrial.status === 'active' &&
+              nowMs > 0 &&
+              getExpiryTimestamp(selectedTrial) - nowMs <= 0 && (
+                <div className="rounded-xl border border-red-500/60 bg-red-950/50 p-4 text-sm text-red-200">
+                  <p className="flex items-center gap-2 font-bold text-red-300">
+                    <Wallet className="h-4 w-4" />
+                    Money Debited from Account
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed">
+                    {formatINR(selectedTrial.amount)} has been debited from{' '}
+                    <strong>{selectedTrial.payment_method || 'your saved account'}</strong> because
+                    this trial was not cancelled before{' '}
+                    {formatDisplayDate(selectedTrial.expiry_date)} at{' '}
+                    {formatDisplayTime(selectedTrial.expiry_time)}.
+                  </p>
+                </div>
+              )}
+
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs">
+              <div>
+                <p className="text-zinc-500">Started</p>
+                <p className="mt-0.5 font-semibold text-zinc-200">
+                  {formatDisplayDate(selectedTrial.start_date)}
+                </p>
+              </div>
+              <div>
+                <p className="text-zinc-500">Auto-Charge Date</p>
+                <p className="mt-0.5 font-semibold text-zinc-200">
+                  {formatDisplayDate(selectedTrial.expiry_date)} at{' '}
+                  {formatDisplayTime(selectedTrial.expiry_time)}
+                </p>
+              </div>
+              <div>
+                <p className="text-zinc-500">Payment Method</p>
+                <p className="mt-0.5 font-semibold text-zinc-200">
+                  {selectedTrial.payment_method || '—'}
+                </p>
+              </div>
+              <div>
+                <p className="text-zinc-500">Source</p>
+                <p className="mt-0.5 font-semibold text-zinc-200">
+                  {selectedTrial.source || 'Manual'}
+                </p>
               </div>
             </div>
 
-            <div className="p-5 overflow-y-auto flex-1 space-y-5">
-              {editing ? (
-                <form onSubmit={handleSaveEdit} className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Service Name</label>
-                    <input
-                      required
-                      value={editForm.title}
-                      onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
-                      <select
-                        value={editForm.category}
-                        onChange={(e) => setEditForm({ ...editForm, category: e.target.value as Trial['category'] })}
-                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white"
-                      >
-                        <option value="ai_dev">AI &amp; Dev Tools</option>
-                        <option value="streaming">Streaming</option>
-                        <option value="shopping">Shopping</option>
-                        <option value="apps">Apps &amp; Fitness</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Amount (₹)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        required
-                        value={editForm.amount}
-                        onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })}
-                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Auto-Charge Date</label>
-                      <input
-                        type="date"
-                        required
-                        value={editForm.expiry_date}
-                        onChange={(e) => setEditForm({ ...editForm, expiry_date: e.target.value })}
-                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Time</label>
-                      <input
-                        type="time"
-                        value={editForm.expiry_time}
-                        onChange={(e) => setEditForm({ ...editForm, expiry_time: e.target.value })}
-                        className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Payment Method</label>
-                    <input
-                      value={editForm.payment_method}
-                      onChange={(e) => setEditForm({ ...editForm, payment_method: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">How to Cancel</label>
-                    <input
-                      value={editForm.cancel_notes}
-                      onChange={(e) => setEditForm({ ...editForm, cancel_notes: e.target.value })}
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-                    />
-                  </div>
-                  <div className="flex gap-2 pt-2">
-                    <button type="button" onClick={() => setEditing(false)} className="flex-1 py-2 rounded-xl border border-slate-200 text-xs font-medium">
-                      Cancel
-                    </button>
-                    <button type="submit" disabled={saving} className="flex-1 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium">
-                      {saving ? 'Saving...' : 'Save Changes'}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-2xl font-bold">
-                      {formatINR(selected.amount)}
-                      <span className="text-xs font-medium text-slate-500">{cycleSuffix(selected.billing_cycle)}</span>
-                    </div>
-                    <button
-                      onClick={() => {
-                        downloadCalendarAlert(selected);
-                        showToast('Downloaded .ics calendar alarm!');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-medium transition"
-                    >
-                      <CalendarPlus className="w-3.5 h-3.5" /> Add to Calendar
-                    </button>
-                  </div>
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                How to Cancel
+              </h3>
+              <p className="mt-1.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-sm leading-relaxed text-zinc-200">
+                {selectedTrial.cancel_instructions ||
+                  'No cancellation instructions saved yet.'}
+              </p>
+            </div>
 
-                  {selected.status === 'active' && nowMs > 0 && (
-                    <div className="p-3.5 rounded-2xl bg-slate-900 text-white flex items-center justify-between">
-                      <span className="text-xs text-slate-300">Time remaining</span>
-                      <span className="font-mono text-base font-bold">
-                        {formatCountdown(getExpiryMs(selected) - nowMs)}
+            {selectedTrial.reminders && selectedTrial.reminders.length > 0 && (
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                  Scheduled Pre-Charge Alerts
+                </h3>
+                <div className="mt-2 space-y-2">
+                  {selectedTrial.reminders.map((r, i) => (
+                    <div
+                      key={r.id || i}
+                      className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2 text-xs"
+                    >
+                      <span>{r.days_before}d before expiry</span>
+                      <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                        {r.status || 'pending'}
                       </span>
                     </div>
-                  )}
+                  ))}
+                </div>
+              </div>
+            )}
 
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                      <p className="text-slate-500">Started</p>
-                      <p className="font-semibold mt-0.5">{formatDate(selected.start_date)}</p>
-                    </div>
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                      <p className="text-slate-500">Auto-Charge</p>
-                      <p className="font-semibold text-rose-700 mt-0.5">{formatDate(selected.expiry_date, selected.expiry_time)}</p>
-                    </div>
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 col-span-2">
-                      <p className="text-slate-500">Payment Method</p>
-                      <p className="font-semibold mt-0.5">{selected.payment_method || 'Not specified'}</p>
-                    </div>
-                  </div>
-
-                  {selected.cancel_notes && (
-                    <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs">
-                      <p className="font-semibold text-blue-700 uppercase">How to Cancel</p>
-                      <p className="text-slate-700 mt-1">{selected.cancel_notes}</p>
-                    </div>
-                  )}
-
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                      <BellRing className="w-3.5 h-3.5 text-blue-600" /> Scheduled Pre-Charge Alerts
-                    </div>
-                    {[...(selected.reminders || [])]
-                      .sort((a, b) => b.days_before - a.days_before)
-                      .map((r) => (
-                        <div key={r.id} className="flex items-center justify-between p-3 rounded-xl border border-slate-200 text-xs">
-                          <span>{r.days_before}d before • {formatDate(r.remind_on)}</span>
-                          <span className={`px-2 py-0.5 rounded-full font-medium ${r.status === 'sent' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
-                            {r.status}
-                          </span>
-                        </div>
-                      ))}
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="px-5 py-4 border-t border-slate-200 bg-slate-50 flex gap-2">
+            <div className="flex gap-2 pt-2">
               <button
-                onClick={() => handleToggleStatus(selected)}
-                className={`flex-1 py-2.5 rounded-xl text-xs font-medium ${
-                  selected.status === 'active'
-                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                    : 'bg-white border border-slate-300 text-slate-800'
-                }`}
+                onClick={() => openEdit(selectedTrial)}
+                className="flex-1 rounded-lg border border-zinc-700 bg-zinc-800 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-700"
               >
-                {selected.status === 'active' ? `Mark Cancelled (Save ${formatINR(selected.amount)})` : 'Reopen Trial'}
+                Edit Details
               </button>
               <button
-                onClick={() => handleDelete(selected)}
-                className={`px-3.5 py-2.5 rounded-xl text-xs font-medium transition ${
-                  confirmDelete
-                    ? 'bg-rose-600 text-white'
-                    : 'bg-rose-50 hover:bg-rose-100 text-rose-700'
-                }`}
+                onClick={() => downloadICS(selectedTrial)}
+                className="flex-1 rounded-lg bg-indigo-600 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
               >
-                {confirmDelete ? 'Confirm?' : 'Delete'}
+                Add to Calendar
               </button>
             </div>
-          </aside>
+          </div>
         </div>
       )}
 
-      {toast && (
-        <div className="fixed bottom-5 right-5 left-5 sm:left-auto z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg text-center sm:text-left">
-          {toast}
+      {/* Add / Edit Modal */}
+      {showAddModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={() => setShowAddModal(false)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold">
+                {editingTrial ? 'Edit Trial' : 'Add Trial'}
+              </h2>
+              <button
+                onClick={() => setShowAddModal(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {!editingTrial && (
+              <div className="space-y-2 rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-3.5">
+                <label className="text-xs font-semibold text-indigo-300">
+                  Paste trial email to auto-fill with AI
+                </label>
+                <textarea
+                  rows={3}
+                  value={rawEmail}
+                  onChange={(e) => setRawEmail(e.target.value)}
+                  placeholder="Paste confirmation email text here..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 p-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleExtract()}
+                  disabled={extracting || !rawEmail.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {extracting ? 'Extracting…' : 'Extract Details'}
+                </button>
+              </div>
+            )}
+
+            {duplicateWarning && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                A trial named <strong>{form.title}</strong> already exists.
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                {errorMsg}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSave(e)} className="space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block text-zinc-400">Title *</label>
+                <input
+                  required
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="mb-1 block text-zinc-400">Category</label>
+                  <select
+                    value={form.category}
+                    onChange={(e) =>
+                      setForm({ ...form, category: e.target.value as Category })
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                  >
+                    <option value="ai_dev">AI & Dev Tools</option>
+                    <option value="streaming">Streaming</option>
+                    <option value="shopping">Shopping</option>
+                    <option value="apps">Apps & Utility</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-zinc-400">Amount (₹) *</label>
+                  <input
+                    required
+                    type="number"
+                    step="0.01"
+                    value={form.amount}
+                    onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-zinc-400">Cycle</label>
+                  <select
+                    value={form.billing_cycle}
+                    onChange={(e) =>
+                      setForm({ ...form, billing_cycle: e.target.value as BillingCycle })
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                  >
+                    <option value="monthly">Monthly</option>
+                    <option value="yearly">Yearly</option>
+                    <option value="weekly">Weekly</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="mb-1 block text-zinc-400">Start Date</label>
+                  <input
+                    type="date"
+                    value={form.start_date}
+                    onChange={(e) => setForm({ ...form, start_date: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-zinc-400">End Date *</label>
+                  <input
+                    required
+                    type="date"
+                    value={form.expiry_date}
+                    onChange={(e) => setForm({ ...form, expiry_date: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-zinc-400">End Time</label>
+                  <input
+                    type="time"
+                    value={form.expiry_time}
+                    onChange={(e) => setForm({ ...form, expiry_time: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-zinc-400">Payment Method</label>
+                <input
+                  value={form.payment_method}
+                  onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
+                  placeholder="e.g., HDFC Visa ••4219 or UPI Autopay"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-zinc-400">How to Cancel</label>
+                <textarea
+                  rows={2}
+                  value={form.cancel_instructions}
+                  onChange={(e) =>
+                    setForm({ ...form, cancel_instructions: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="rounded-lg border border-zinc-700 px-4 py-2 font-semibold text-zinc-300 hover:bg-zinc-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {saving ? 'Saving…' : editingTrial ? 'Save Changes' : 'Add Trial'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>
