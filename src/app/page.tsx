@@ -26,12 +26,16 @@ import {
   Volume2,
   RotateCcw,
   PauseCircle,
+  LayoutGrid,
+  List,
+  Rows3,
 } from 'lucide-react';
 
 type Category = 'ai_dev' | 'streaming' | 'shopping' | 'apps';
 type BillingCycle = 'monthly' | 'yearly' | 'weekly';
 type TrialStatus = 'active' | 'cancelled';
 type ThemeMode = 'dark' | 'light' | 'system';
+type ViewMode = 'tiles' | 'list' | 'blocks';
 
 type AlertEntry = { count: number; lastSentMs: number };
 type AlertTracker = Record<string, AlertEntry>;
@@ -69,12 +73,13 @@ interface FormState {
   expiry_date: string;
   expiry_time: string;
   payment_method: string;
-  cancel_instructions: string;
+  cancel_notes: string;
 }
 
 interface AppSettings {
   alertsEnabled: boolean;
   theme: ThemeMode;
+  viewMode: ViewMode;
   pausedUntilMs: number;
   leadTimeMinutes: number;
   maxRepeats: number;
@@ -91,6 +96,7 @@ const SETTINGS_STORAGE_KEY = 'trialvault_settings_v1';
 const DEFAULT_SETTINGS: AppSettings = {
   alertsEnabled: true,
   theme: 'dark',
+  viewMode: 'tiles',
   pausedUntilMs: 0,
   leadTimeMinutes: 2,
   maxRepeats: 1,
@@ -138,8 +144,12 @@ const EMPTY_FORM: FormState = {
   expiry_date: '',
   expiry_time: '23:59',
   payment_method: '',
-  cancel_instructions: '',
+  cancel_notes: '',
 };
+
+function getCancelText(trial: Trial): string {
+  return trial.cancel_notes || trial.cancel_instructions || '';
+}
 
 function getExpiryTimestamp(trial: Trial): number {
   const timePart = (trial.expiry_time || '23:59').slice(0, 5);
@@ -234,6 +244,8 @@ function downloadICS(trial: Trial) {
       d.getUTCHours()
     )}${pad(d.getUTCMinutes())}00Z`;
 
+  const desc = (getCancelText(trial) || 'Cancel before auto-renewal.').replace(/\n/g, '\\n');
+
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -244,7 +256,7 @@ function downloadICS(trial: Trial) {
     `DTSTART:${toICS(alertStart)}`,
     `DTEND:${toICS(start)}`,
     `SUMMARY:Cancel ${trial.title} before ${formatINR(trial.amount)} charge`,
-    `DESCRIPTION:${((trial.cancel_notes || trial.cancel_instructions) || 'Cancel before auto-renewal.').replace(/\n/g, '\\n')}`,
+    `DESCRIPTION:${desc}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ];
@@ -305,7 +317,9 @@ export default function TrialVaultPage() {
       const res = await fetch('/api/trials', { cache: 'no-store' });
       if (!res.ok) throw new Error('Failed to load trials');
       const data = await res.json();
-      const list: Trial[] = Array.isArray(data) ? data : data.data ?? data.trials ?? [];
+      const list: Trial[] = Array.isArray(data)
+        ? data
+        : data.data ?? data.trials ?? [];
       setTrials(list);
       setSelectedTrial((prev) =>
         prev ? list.find((t) => t.id === prev.id) ?? null : null
@@ -520,7 +534,7 @@ export default function TrialVaultPage() {
         expiry_date: extracted.expiry_date || '',
         expiry_time: extracted.expiry_time || '23:59',
         payment_method: extracted.payment_method || '',
-        cancel_instructions: extracted.cancel_instructions || '',
+        cancel_notes: extracted.cancel_notes || extracted.cancel_instructions || '',
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Extraction failed');
@@ -547,7 +561,7 @@ export default function TrialVaultPage() {
         expiry_date: form.expiry_date,
         expiry_time: form.expiry_time || '23:59',
         payment_method: form.payment_method.trim() || null,
-        cancel_instructions: form.cancel_instructions.trim() || null,
+        cancel_notes: form.cancel_notes.trim() || null,
       };
 
       const url = editingTrial ? `/api/trials/${editingTrial.id}` : '/api/trials';
@@ -612,7 +626,7 @@ export default function TrialVaultPage() {
       expiry_date: trial.expiry_date,
       expiry_time: (trial.expiry_time || '23:59').slice(0, 5),
       payment_method: trial.payment_method || '',
-      cancel_instructions: (trial.cancel_notes || trial.cancel_instructions) || '',
+      cancel_notes: getCancelText(trial),
     });
     setRawEmail('');
     setErrorMsg('');
@@ -688,6 +702,97 @@ export default function TrialVaultPage() {
       return true;
     })
     .sort((a, b) => getExpiryTimestamp(a) - getExpiryTimestamp(b));
+
+  const renderStatusBadge = (trial: Trial, msLeft: number, isDebited: boolean, isUrgent: boolean, isCancelled: boolean) => {
+    if (isDebited) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+          <Wallet className="h-3 w-3" />
+          AUTO-DEBITED
+        </span>
+      );
+    }
+    if (isCancelled) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-500">
+          <CheckCircle2 className="h-3 w-3" />
+          Cancelled
+        </span>
+      );
+    }
+    return (
+      <span
+        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+          isUrgent
+            ? 'bg-amber-500 text-zinc-950'
+            : isLight
+            ? 'bg-slate-100 text-slate-700'
+            : 'bg-zinc-800 text-zinc-200'
+        }`}
+      >
+        <Clock className="h-3 w-3" />
+        {nowMs > 0 ? formatCountdown(msLeft) : '—'}
+      </span>
+    );
+  };
+
+  const renderActions = (trial: Trial, isDebited: boolean, isCancelled: boolean, compact = false) => (
+    <div
+      className={`flex items-center gap-1.5 ${compact ? '' : `mt-4 border-t pt-3 ${isLight ? 'border-slate-200' : 'border-zinc-800/80'}`}`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {!isCancelled ? (
+        <button
+          onClick={() => void handleToggleStatus(trial, 'cancelled')}
+          className={`${compact ? 'px-2.5' : 'flex-1'} rounded-lg border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-xs font-semibold text-emerald-500 hover:bg-emerald-500/20`}
+        >
+          {compact ? 'Cancel' : isDebited ? 'Mark Refunded / Cancelled' : 'Mark Cancelled'}
+        </button>
+      ) : (
+        <button
+          onClick={() => void handleToggleStatus(trial, 'active')}
+          className={`${compact ? 'px-2.5' : 'flex-1'} rounded-lg border py-1.5 text-xs font-medium ${btnSecondary}`}
+        >
+          {compact ? 'Restore' : 'Restore Active'}
+        </button>
+      )}
+
+      <button
+        onClick={() => openEdit(trial)}
+        className={`rounded-lg border p-1.5 ${btnSecondary}`}
+        title="Edit trial"
+      >
+        <Edit3 className="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        onClick={() => downloadICS(trial)}
+        className={`rounded-lg border p-1.5 ${btnSecondary}`}
+        title="Download calendar reminder"
+      >
+        <Calendar className="h-3.5 w-3.5" />
+      </button>
+
+      {confirmDeleteId === trial.id ? (
+        <button
+          onClick={() => void handleDelete(trial.id)}
+          className="rounded-lg bg-red-600 px-2 py-1.5 text-[11px] font-bold text-white hover:bg-red-500"
+        >
+          Confirm
+        </button>
+      ) : (
+        <button
+          onClick={() => setConfirmDeleteId(trial.id)}
+          className={`rounded-lg border p-1.5 text-red-500 hover:bg-red-500/10 ${
+            isLight ? 'border-slate-200 bg-slate-100' : 'border-zinc-700 bg-zinc-800'
+          }`}
+          title="Delete trial"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className={`min-h-screen transition-colors ${pageBg}`}>
@@ -869,31 +974,63 @@ export default function TrialVaultPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {(
-            [
-              { key: 'all', label: `All (${trials.length})` },
-              { key: 'active', label: `Active (${upcomingActiveTrials.length})` },
-              { key: 'debited', label: `Debited (${debitedTrials.length})` },
-              { key: 'cancelled', label: `Cancelled (${cancelledTrials.length})` },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setFilter(tab.key)}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                filter === tab.key
-                  ? tab.key === 'debited'
-                    ? 'bg-red-600 text-white'
-                    : 'bg-indigo-600 text-white'
-                  : `border ${btnSecondary}`
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {/* Filter Tabs + View Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { key: 'all', label: `All (${trials.length})` },
+                { key: 'active', label: `Active (${upcomingActiveTrials.length})` },
+                { key: 'debited', label: `Debited (${debitedTrials.length})` },
+                { key: 'cancelled', label: `Cancelled (${cancelledTrials.length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                onClick={() => setFilter(tab.key)}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                  filter === tab.key
+                    ? tab.key === 'debited'
+                      ? 'bg-red-600 text-white'
+                      : 'bg-indigo-600 text-white'
+                    : `border ${btnSecondary}`
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div
+            className={`inline-flex items-center gap-1 rounded-xl border p-1 ${surface}`}
+            role="group"
+            aria-label="Choose view type"
+          >
+            {(
+              [
+                { key: 'tiles', label: 'Tiles', icon: LayoutGrid },
+                { key: 'list', label: 'List', icon: List },
+                { key: 'blocks', label: 'Blocks', icon: Rows3 },
+              ] as const
+            ).map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                onClick={() => updateSettings({ viewMode: key })}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                  settings.viewMode === key
+                    ? 'bg-indigo-600 text-white'
+                    : `${subText} hover:bg-zinc-500/10`
+                }`}
+                title={`${label} view`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{label}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
+        {/* Content */}
         {loading ? (
           <div className={`rounded-2xl border p-12 text-center text-sm ${surface} ${subText}`}>
             Loading your trials…
@@ -905,7 +1042,169 @@ export default function TrialVaultPage() {
               Add a trial manually or wait for Gmail Auto-Sync.
             </p>
           </div>
+        ) : settings.viewMode === 'list' ? (
+          /* LIST VIEW */
+          <div className={`divide-y overflow-hidden rounded-2xl border ${surface} ${isLight ? 'divide-slate-200' : 'divide-zinc-800/80'}`}>
+            {filteredTrials.map((trial) => {
+              const expiryMs = getExpiryTimestamp(trial);
+              const msLeft = nowMs > 0 ? expiryMs - nowMs : 1;
+              const isDebited = trial.status === 'active' && nowMs > 0 && msLeft <= 0;
+              const isUrgent =
+                trial.status === 'active' && nowMs > 0 && msLeft > 0 && msLeft <= leadMs;
+              const isCancelled = trial.status === 'cancelled';
+
+              return (
+                <div
+                  key={trial.id}
+                  onClick={() => setSelectedTrial(trial)}
+                  className={`flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 transition ${
+                    isDebited
+                      ? isLight
+                        ? 'bg-red-50/70 hover:bg-red-50'
+                        : 'bg-red-950/20 hover:bg-red-950/35'
+                      : isUrgent
+                      ? isLight
+                        ? 'bg-amber-50 hover:bg-amber-100/70'
+                        : 'bg-amber-950/20 hover:bg-amber-950/35'
+                      : isCancelled
+                      ? 'opacity-70 hover:opacity-100'
+                      : isLight
+                      ? 'hover:bg-slate-50'
+                      : 'hover:bg-zinc-900'
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <span
+                      className={`hidden shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium sm:inline-flex ${
+                        categoryColors[trial.category] || categoryColors.apps
+                      }`}
+                    >
+                      {CATEGORY_LABELS[trial.category] || 'Apps'}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold">{trial.title}</p>
+                      <p className={`truncate text-xs ${subText}`}>
+                        {formatDisplayDate(trial.expiry_date)} at{' '}
+                        {formatDisplayTime(trial.expiry_time)}
+                        {trial.payment_method ? ` • ${trial.payment_method}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="text-sm font-extrabold">
+                      {formatINR(trial.amount)}
+                      <span className={`text-[11px] font-normal ${subText}`}>
+                        {CYCLE_SHORT[trial.billing_cycle] || '/mo'}
+                      </span>
+                    </span>
+                    {renderStatusBadge(trial, msLeft, isDebited, isUrgent, isCancelled)}
+                    {renderActions(trial, isDebited, isCancelled, true)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : settings.viewMode === 'blocks' ? (
+          /* CONTENT BLOCKS VIEW */
+          <div className="space-y-4">
+            {filteredTrials.map((trial) => {
+              const expiryMs = getExpiryTimestamp(trial);
+              const msLeft = nowMs > 0 ? expiryMs - nowMs : 1;
+              const isDebited = trial.status === 'active' && nowMs > 0 && msLeft <= 0;
+              const isUrgent =
+                trial.status === 'active' && nowMs > 0 && msLeft > 0 && msLeft <= leadMs;
+              const isCancelled = trial.status === 'cancelled';
+
+              return (
+                <div
+                  key={trial.id}
+                  onClick={() => setSelectedTrial(trial)}
+                  className={`cursor-pointer rounded-2xl border p-5 transition ${
+                    isDebited
+                      ? isLight
+                        ? 'border-red-400 bg-red-50'
+                        : 'border-red-500/60 bg-red-950/30'
+                      : isUrgent
+                      ? isLight
+                        ? 'border-amber-500 bg-amber-50'
+                        : 'border-amber-400/80 bg-amber-950/30'
+                      : isCancelled
+                      ? `${surface} opacity-75`
+                      : `${surface} hover:border-indigo-500/50`
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                            categoryColors[trial.category] || categoryColors.apps
+                          }`}
+                        >
+                          {CATEGORY_LABELS[trial.category] || 'Apps'}
+                        </span>
+                        {renderStatusBadge(trial, msLeft, isDebited, isUrgent, isCancelled)}
+                        {trial.source && (
+                          <span className={`text-[11px] ${subText}`}>{trial.source}</span>
+                        )}
+                      </div>
+                      <h3 className="text-lg font-bold">{trial.title}</h3>
+                    </div>
+
+                    <div className="text-right">
+                      <p className="text-2xl font-extrabold">
+                        {formatINR(trial.amount)}
+                        <span className={`ml-0.5 text-xs font-medium ${subText}`}>
+                          {CYCLE_SHORT[trial.billing_cycle] || '/mo'}
+                        </span>
+                      </p>
+                      <p className={`text-xs ${subText}`}>
+                        {isDebited
+                          ? `Missed ${formatAgo(Math.abs(msLeft))}`
+                          : `Auto-charge ${formatDisplayDate(trial.expiry_date)}`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className={`mt-4 grid gap-3 rounded-xl border p-3.5 text-xs sm:grid-cols-3 ${surface}`}>
+                    <div>
+                      <p className={subText}>Started</p>
+                      <p className="mt-0.5 font-semibold">
+                        {formatDisplayDate(trial.start_date)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className={subText}>End Date & Time</p>
+                      <p className="mt-0.5 font-semibold">
+                        {formatDisplayDate(trial.expiry_date)} at{' '}
+                        {formatDisplayTime(trial.expiry_time)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className={subText}>Payment Method</p>
+                      <p className="mt-0.5 font-semibold">
+                        {trial.payment_method || '—'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {getCancelText(trial) && (
+                    <div className={`mt-3 rounded-xl border p-3 text-xs leading-relaxed ${surface}`}>
+                      <p className={`mb-1 font-semibold uppercase tracking-wide text-[10px] ${subText}`}>
+                        How to Cancel
+                      </p>
+                      <p>{getCancelText(trial)}</p>
+                    </div>
+                  )}
+
+                  {renderActions(trial, isDebited, isCancelled, false)}
+                </div>
+              );
+            })}
+          </div>
         ) : (
+          /* TILES VIEW (DEFAULT) */
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {filteredTrials.map((trial) => {
               const expiryMs = getExpiryTimestamp(trial);
@@ -941,31 +1240,7 @@ export default function TrialVaultPage() {
                     >
                       {CATEGORY_LABELS[trial.category] || 'Apps'}
                     </span>
-
-                    {isDebited ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                        <Wallet className="h-3 w-3" />
-                        AUTO-DEBITED
-                      </span>
-                    ) : isCancelled ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-500">
-                        <CheckCircle2 className="h-3 w-3" />
-                        Cancelled
-                      </span>
-                    ) : (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          isUrgent
-                            ? 'bg-amber-500 text-zinc-950'
-                            : isLight
-                            ? 'bg-slate-100 text-slate-700'
-                            : 'bg-zinc-800 text-zinc-200'
-                        }`}
-                      >
-                        <Clock className="h-3 w-3" />
-                        {nowMs > 0 ? formatCountdown(msLeft) : '—'}
-                      </span>
-                    )}
+                    {renderStatusBadge(trial, msLeft, isDebited, isUrgent, isCancelled)}
                   </div>
 
                   <div className="mt-3">
@@ -1014,63 +1289,7 @@ export default function TrialVaultPage() {
                     </div>
                   )}
 
-                  <div
-                    className={`mt-4 flex items-center gap-2 border-t pt-3 ${
-                      isLight ? 'border-slate-200' : 'border-zinc-800/80'
-                    }`}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {!isCancelled ? (
-                      <button
-                        onClick={() => void handleToggleStatus(trial, 'cancelled')}
-                        className="flex-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-xs font-semibold text-emerald-500 hover:bg-emerald-500/20"
-                      >
-                        {isDebited ? 'Mark Refunded / Cancelled' : 'Mark Cancelled'}
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => void handleToggleStatus(trial, 'active')}
-                        className={`flex-1 rounded-lg border py-1.5 text-xs font-medium ${btnSecondary}`}
-                      >
-                        Restore Active
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => openEdit(trial)}
-                      className={`rounded-lg border p-1.5 ${btnSecondary}`}
-                      title="Edit trial"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                    </button>
-
-                    <button
-                      onClick={() => downloadICS(trial)}
-                      className={`rounded-lg border p-1.5 ${btnSecondary}`}
-                      title="Download calendar reminder"
-                    >
-                      <Calendar className="h-3.5 w-3.5" />
-                    </button>
-
-                    {confirmDeleteId === trial.id ? (
-                      <button
-                        onClick={() => void handleDelete(trial.id)}
-                        className="rounded-lg bg-red-600 px-2 py-1.5 text-[11px] font-bold text-white hover:bg-red-500"
-                      >
-                        Confirm
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => setConfirmDeleteId(trial.id)}
-                        className={`rounded-lg border p-1.5 text-red-500 hover:bg-red-500/10 ${
-                          isLight ? 'border-slate-200 bg-slate-100' : 'border-zinc-700 bg-zinc-800'
-                        }`}
-                        title="Delete trial"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
+                  {renderActions(trial, isDebited, isCancelled, false)}
                 </div>
               );
             })}
@@ -1078,6 +1297,7 @@ export default function TrialVaultPage() {
         )}
       </main>
 
+      {/* Settings Modal */}
       {showSettingsModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
@@ -1117,6 +1337,34 @@ export default function TrialVaultPage() {
                     onClick={() => updateSettings({ theme: value })}
                     className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-semibold transition ${
                       settings.theme === value
+                        ? 'border-indigo-500 bg-indigo-600 text-white'
+                        : btnSecondary
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className={`text-xs font-semibold uppercase tracking-wide ${subText}`}>
+                Default Layout View
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { value: 'tiles', label: 'Tiles', icon: LayoutGrid },
+                    { value: 'list', label: 'List', icon: List },
+                    { value: 'blocks', label: 'Blocks', icon: Rows3 },
+                  ] as const
+                ).map(({ value, label, icon: Icon }) => (
+                  <button
+                    key={value}
+                    onClick={() => updateSettings({ viewMode: value })}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-semibold transition ${
+                      settings.viewMode === value
                         ? 'border-indigo-500 bg-indigo-600 text-white'
                         : btnSecondary
                     }`}
@@ -1351,6 +1599,7 @@ export default function TrialVaultPage() {
         </div>
       )}
 
+      {/* Money Debited Popup */}
       {debitedPopup && (
         <div
           className={`fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm rounded-2xl border-2 border-red-500 p-4 shadow-2xl ${
@@ -1404,6 +1653,7 @@ export default function TrialVaultPage() {
         </div>
       )}
 
+      {/* Urgent Warning Popup */}
       {!debitedPopup && urgentWarningPopup && (
         <div
           className={`fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm animate-bounce rounded-2xl border-2 border-amber-400 p-4 shadow-2xl ${
@@ -1456,6 +1706,7 @@ export default function TrialVaultPage() {
         </div>
       )}
 
+      {/* Detail Drawer */}
       {selectedTrial && (
         <div
           className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-xs"
@@ -1543,7 +1794,7 @@ export default function TrialVaultPage() {
                 How to Cancel
               </h3>
               <p className={`mt-1.5 rounded-xl border p-3.5 text-sm leading-relaxed ${surface}`}>
-                {(selectedTrial.cancel_notes || selectedTrial.cancel_instructions) || 'No cancellation instructions saved yet.'}
+                {getCancelText(selectedTrial) || 'No cancellation instructions saved yet.'}
               </p>
             </div>
 
@@ -1558,7 +1809,10 @@ export default function TrialVaultPage() {
                       key={r.id || i}
                       className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${surface}`}
                     >
-                      <span>{r.days_before}d before expiry</span>
+                      <span>
+                        {r.days_before}d before
+                        {r.remind_on ? ` • ${formatDisplayDate(r.remind_on)}` : ''}
+                      </span>
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] ${
                           isLight ? 'bg-slate-200 text-slate-700' : 'bg-zinc-800 text-zinc-300'
@@ -1590,6 +1844,7 @@ export default function TrialVaultPage() {
         </div>
       )}
 
+      {/* Add / Edit Modal */}
       {showAddModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
@@ -1752,9 +2007,9 @@ export default function TrialVaultPage() {
                 <label className={`mb-1 block ${subText}`}>How to Cancel</label>
                 <textarea
                   rows={2}
-                  value={form.cancel_instructions}
+                  value={form.cancel_notes}
                   onChange={(e) =>
-                    setForm({ ...form, cancel_instructions: e.target.value })
+                    setForm({ ...form, cancel_notes: e.target.value })
                   }
                   className={`w-full rounded-lg border px-3 py-2 ${inputCls}`}
                 />
