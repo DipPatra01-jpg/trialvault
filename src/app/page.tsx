@@ -286,6 +286,7 @@ export default function TrialVaultPage() {
   const [notifPermission, setNotifPermission] = useState<string>('default');
   const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
   const alertTrackerRef = useRef<AlertTracker>({});
+  const seenLoadedRef = useRef(false);
 
   const [dismissedWarnIds, setDismissedWarnIds] = useState<string[]>([]);
   const [dismissedDebitIds, setDismissedDebitIds] = useState<string[]>([]);
