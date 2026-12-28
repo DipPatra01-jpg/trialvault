@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import {
   Bell,
+  BellOff,
   BellRing,
   Plus,
   Trash2,
@@ -18,11 +19,22 @@ import {
   ShieldAlert,
   Check,
   Wallet,
+  Settings,
+  Sun,
+  Moon,
+  Monitor,
+  Volume2,
+  RotateCcw,
+  PauseCircle,
 } from 'lucide-react';
 
 type Category = 'ai_dev' | 'streaming' | 'shopping' | 'apps';
 type BillingCycle = 'monthly' | 'yearly' | 'weekly';
 type TrialStatus = 'active' | 'cancelled';
+type ThemeMode = 'dark' | 'light' | 'system';
+
+type AlertEntry = { count: number; lastSentMs: number };
+type AlertTracker = Record<string, AlertEntry>;
 
 interface Reminder {
   id?: string;
@@ -59,6 +71,36 @@ interface FormState {
   cancel_instructions: string;
 }
 
+interface AppSettings {
+  alertsEnabled: boolean;
+  theme: ThemeMode;
+  pausedUntilMs: number;
+  leadTimeMinutes: number;
+  maxRepeats: number;
+  repeatIntervalSec: number;
+  osNotifications: boolean;
+  inAppPopups: boolean;
+  debitAlerts: boolean;
+  soundEnabled: boolean;
+  autoRefreshSec: number;
+}
+
+const SETTINGS_STORAGE_KEY = 'trialvault_settings_v1';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  alertsEnabled: true,
+  theme: 'dark',
+  pausedUntilMs: 0,
+  leadTimeMinutes: 2,
+  maxRepeats: 1,
+  repeatIntervalSec: 60,
+  osNotifications: true,
+  inAppPopups: true,
+  debitAlerts: true,
+  soundEnabled: false,
+  autoRefreshSec: 30,
+};
+
 const CATEGORY_LABELS: Record<Category, string> = {
   ai_dev: 'AI & Dev Tools',
   streaming: 'Streaming',
@@ -66,11 +108,18 @@ const CATEGORY_LABELS: Record<Category, string> = {
   apps: 'Apps & Utility',
 };
 
-const CATEGORY_COLORS: Record<Category, string> = {
+const CATEGORY_COLORS_DARK: Record<Category, string> = {
   ai_dev: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
   streaming: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
   shopping: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
   apps: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+};
+
+const CATEGORY_COLORS_LIGHT: Record<Category, string> = {
+  ai_dev: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  streaming: 'bg-rose-50 text-rose-700 border-rose-200',
+  shopping: 'bg-amber-50 text-amber-700 border-amber-200',
+  apps: 'bg-emerald-50 text-emerald-700 border-emerald-200',
 };
 
 const CYCLE_SHORT: Record<BillingCycle, string> = {
@@ -149,6 +198,29 @@ function formatAgo(ms: number): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+function playAlertChime() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(784, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(523, ctx.currentTime + 0.18);
+    gain.gain.setValueAtTime(0.12, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.26);
+  } catch {
+    // ignore audio errors
+  }
+}
+
 function downloadICS(trial: Trial) {
   const timePart = (trial.expiry_time || '23:59').slice(0, 5);
   const start = new Date(`${trial.expiry_date}T${timePart}:00`);
@@ -192,25 +264,39 @@ export default function TrialVaultPage() {
   const [nowMs, setNowMs] = useState(0);
   const [filter, setFilter] = useState<'all' | 'active' | 'debited' | 'cancelled'>('all');
 
-  // Notifications
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [systemPrefersLight, setSystemPrefersLight] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [historyClearedToast, setHistoryClearedToast] = useState(false);
+
   const [notifPermission, setNotifPermission] = useState<string>('default');
   const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
-  const notifiedRef = useRef<Set<string>>(new Set());
+  const alertTrackerRef = useRef<AlertTracker>({});
 
-  // Popups & Modals
-  const [dismissedWarnIds, setDismissedWarnIds] = useState<Set<string>>(new Set());
-  const [dismissedDebitIds, setDismissedDebitIds] = useState<Set<string>>(new Set());
+  const [dismissedWarnIds, setDismissedWarnIds] = useState<string[]>([]);
+  const [dismissedDebitIds, setDismissedDebitIds] = useState<string[]>([]);
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingTrial, setEditingTrial] = useState<Trial | null>(null);
   const [selectedTrial, setSelectedTrial] = useState<Trial | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Add / Extract Form
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [rawEmail, setRawEmail] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const fetchTrials = useCallback(async (isSilent = false) => {
     if (!isSilent) setRefreshing(true);
@@ -231,12 +317,31 @@ export default function TrialVaultPage() {
     }
   }, []);
 
-  // Init clock + service worker + notification permission
   useEffect(() => {
+    let media: MediaQueryList | null = null;
+    const onMediaChange = (e: MediaQueryListEvent) => setSystemPrefersLight(!e.matches);
+
     queueMicrotask(() => {
       setNowMs(Date.now());
-      if (typeof window !== 'undefined' && 'Notification' in window) {
-        setNotifPermission(Notification.permission);
+      try {
+        const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<AppSettings>;
+          setSettings({ ...DEFAULT_SETTINGS, ...parsed });
+        }
+      } catch {
+        // ignore storage errors
+      }
+
+      if (typeof window !== 'undefined') {
+        if ('Notification' in window) {
+          setNotifPermission(Notification.permission);
+        }
+        if (window.matchMedia) {
+          media = window.matchMedia('(prefers-color-scheme: dark)');
+          setSystemPrefersLight(!media.matches);
+          media.addEventListener('change', onMediaChange);
+        }
       }
     });
 
@@ -246,26 +351,33 @@ export default function TrialVaultPage() {
         .then((reg) => {
           swRegRef.current = reg;
         })
-        .catch(() => {});
+        .catch(() => {
+          // ignore sw error
+        });
     }
 
     const tick = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(tick);
+    return () => {
+      clearInterval(tick);
+      if (media) media.removeEventListener('change', onMediaChange);
+    };
   }, []);
 
-  // Initial fetch + 30s auto-refresh
   useEffect(() => {
     queueMicrotask(() => {
       void fetchTrials(false);
     });
+    if (settings.autoRefreshSec <= 0) return;
     const poll = setInterval(() => {
       void fetchTrials(true);
-    }, 30000);
+    }, settings.autoRefreshSec * 1000);
     return () => clearInterval(poll);
-  }, [fetchTrials]);
+  }, [fetchTrials, settings.autoRefreshSec]);
 
   const sendOSNotification = useCallback(
     async (title: string, body: string, tag: string) => {
+      if (settings.soundEnabled) playAlertChime();
+      if (!settings.osNotifications) return;
       if (typeof window === 'undefined' || !('Notification' in window)) return;
       if (Notification.permission !== 'granted') return;
 
@@ -279,9 +391,7 @@ export default function TrialVaultPage() {
       try {
         const reg =
           swRegRef.current ||
-          ('serviceWorker' in navigator
-            ? await navigator.serviceWorker.ready
-            : null);
+          ('serviceWorker' in navigator ? await navigator.serviceWorker.ready : null);
         if (reg && 'showNotification' in reg) {
           await reg.showNotification(title, options);
         } else {
@@ -290,15 +400,23 @@ export default function TrialVaultPage() {
       } catch {
         try {
           new Notification(title, options);
-        } catch {}
+        } catch {
+          // ignore notification error
+        }
       }
     },
-    []
+    [settings.osNotifications, settings.soundEnabled]
   );
 
-  // Trigger OS notifications for <= 2 min warning AND auto-debited (<= 0)
+  const isPaused = nowMs > 0 && settings.pausedUntilMs > nowMs;
+  const alertsActive =
+    notifPermission === 'granted' && settings.alertsEnabled && !isPaused;
+
   useEffect(() => {
-    if (nowMs === 0 || notifPermission !== 'granted') return;
+    if (nowMs === 0 || !alertsActive) return;
+
+    const leadMs = settings.leadTimeMinutes * 60 * 1000;
+    const intervalMs = settings.repeatIntervalSec * 1000;
 
     for (const trial of trials) {
       if (trial.status !== 'active') continue;
@@ -306,48 +424,77 @@ export default function TrialVaultPage() {
       if (!expiryMs) continue;
       const msLeft = expiryMs - nowMs;
 
-      if (msLeft > 0 && msLeft <= 2 * 60 * 1000) {
-        const key = `${trial.id}:warn2m`;
-        if (!notifiedRef.current.has(key)) {
-          notifiedRef.current.add(key);
+      if (msLeft > 0 && msLeft <= leadMs) {
+        const key = `${trial.id}:warn`;
+        const entry: AlertEntry = alertTrackerRef.current[key] ?? {
+          count: 0,
+          lastSentMs: 0,
+        };
+        if (entry.count < settings.maxRepeats && nowMs - entry.lastSentMs >= intervalMs) {
+          alertTrackerRef.current[key] = { count: entry.count + 1, lastSentMs: nowMs };
           void sendOSNotification(
-            `⚠️ ${trial.title} ends in < 2 min!`,
+            `⚠️ ${trial.title} ends in ${formatCountdown(msLeft)}!`,
             `Cancel now or ${formatINR(trial.amount)} will be debited from ${
               trial.payment_method || 'your account'
             }.`,
-            key
+            `${key}-${entry.count + 1}`
           );
         }
-      } else if (msLeft <= 0) {
+      } else if (msLeft <= 0 && settings.debitAlerts) {
         const key = `${trial.id}:debited`;
-        if (!notifiedRef.current.has(key)) {
-          notifiedRef.current.add(key);
+        const entry: AlertEntry = alertTrackerRef.current[key] ?? {
+          count: 0,
+          lastSentMs: 0,
+        };
+        if (entry.count < settings.maxRepeats && nowMs - entry.lastSentMs >= intervalMs) {
+          alertTrackerRef.current[key] = { count: entry.count + 1, lastSentMs: nowMs };
           void sendOSNotification(
             `💸 ${formatINR(trial.amount)} Debited — ${trial.title}`,
             `Not cancelled in time. ${formatINR(trial.amount)} has been debited from ${
               trial.payment_method || 'your account'
             }.`,
-            key
+            `${key}-${entry.count + 1}`
           );
         }
       }
     }
-  }, [nowMs, trials, notifPermission, sendOSNotification]);
+  }, [
+    nowMs,
+    trials,
+    alertsActive,
+    settings.leadTimeMinutes,
+    settings.maxRepeats,
+    settings.repeatIntervalSec,
+    settings.debitAlerts,
+    sendOSNotification,
+  ]);
 
-  const handleEnableAlerts = async () => {
+  const handleToggleAlerts = async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       alert('Your browser does not support notifications.');
       return;
     }
-    const perm = await Notification.requestPermission();
-    setNotifPermission(perm);
-    if (perm === 'granted') {
-      await sendOSNotification(
-        'TrialVault Alerts Enabled',
-        'You will get alerts 2 minutes before expiry and immediately if a trial gets debited.',
-        'trialvault-test'
-      );
+
+    if (notifPermission !== 'granted') {
+      const perm = await Notification.requestPermission();
+      setNotifPermission(perm);
+      if (perm === 'granted') {
+        updateSettings({ alertsEnabled: true, pausedUntilMs: 0 });
+        await sendOSNotification(
+          'TrialVault Alerts Enabled',
+          `You'll be alerted ${settings.leadTimeMinutes} min before expiry and if a trial gets debited.`,
+          'trialvault-enabled'
+        );
+      }
+      return;
     }
+
+    if (isPaused) {
+      updateSettings({ alertsEnabled: true, pausedUntilMs: 0 });
+      return;
+    }
+
+    updateSettings({ alertsEnabled: !settings.alertsEnabled });
   };
 
   const handleExtract = async () => {
@@ -471,7 +618,28 @@ export default function TrialVaultPage() {
     setShowAddModal(true);
   };
 
-  // Derived states
+  const isLight =
+    settings.theme === 'light' || (settings.theme === 'system' && systemPrefersLight);
+  const categoryColors = isLight ? CATEGORY_COLORS_LIGHT : CATEGORY_COLORS_DARK;
+
+  const pageBg = isLight ? 'bg-slate-50 text-slate-900' : 'bg-zinc-950 text-zinc-100';
+  const headerBg = isLight
+    ? 'border-slate-200 bg-white/90'
+    : 'border-zinc-800/80 bg-zinc-950/90';
+  const surface = isLight
+    ? 'border-slate-200 bg-white'
+    : 'border-zinc-800 bg-zinc-900/70';
+  const subText = isLight ? 'text-slate-500' : 'text-zinc-400';
+  const btnSecondary = isLight
+    ? 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
+    : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800';
+  const inputCls = isLight
+    ? 'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400'
+    : 'border-zinc-700 bg-zinc-900 text-zinc-100 placeholder:text-zinc-500';
+  const modalSurface = isLight
+    ? 'border-slate-200 bg-white text-slate-900'
+    : 'border-zinc-800 bg-zinc-950 text-zinc-100';
+
   const activeTrials = trials.filter((t) => t.status === 'active');
   const debitedTrials =
     nowMs > 0
@@ -486,17 +654,20 @@ export default function TrialVaultPage() {
   const totalAtRisk = upcomingActiveTrials.reduce((sum, t) => sum + Number(t.amount || 0), 0);
   const totalDebited = debitedTrials.reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
+  const showPopupsNow = settings.alertsEnabled && settings.inAppPopups && !isPaused;
+  const leadMs = settings.leadTimeMinutes * 60 * 1000;
+
   const urgentWarningPopup =
-    nowMs > 0
+    nowMs > 0 && showPopupsNow
       ? activeTrials.find((t) => {
           const left = getExpiryTimestamp(t) - nowMs;
-          return left > 0 && left <= 2 * 60 * 1000 && !dismissedWarnIds.has(t.id);
+          return left > 0 && left <= leadMs && !dismissedWarnIds.includes(t.id);
         }) ?? null
       : null;
 
   const debitedPopup =
-    nowMs > 0
-      ? debitedTrials.find((t) => !dismissedDebitIds.has(t.id)) ?? null
+    nowMs > 0 && showPopupsNow && settings.debitAlerts
+      ? debitedTrials.find((t) => !dismissedDebitIds.includes(t.id)) ?? null
       : null;
 
   const duplicateWarning =
@@ -518,49 +689,72 @@ export default function TrialVaultPage() {
     .sort((a, b) => getExpiryTimestamp(a) - getExpiryTimestamp(b));
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100">
-      {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
+    <div className={`min-h-screen transition-colors ${pageBg}`}>
+      <header className={`sticky top-0 z-30 border-b backdrop-blur ${headerBg}`}>
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/15 text-indigo-500">
               <ShieldAlert className="h-5 w-5" />
             </div>
             <div>
               <h1 className="text-lg font-bold tracking-tight">TrialVault</h1>
-              <p className="text-xs text-zinc-400">Free trial & auto-renewal tracker</p>
+              <p className={`text-xs ${subText}`}>Free trial & auto-renewal tracker</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               onClick={() => void fetchTrials(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium ${btnSecondary}`}
               title="Refresh trials"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              Sync
+              <span className="hidden sm:inline">Sync</span>
             </button>
 
             <button
-              onClick={handleEnableAlerts}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
-                notifPermission === 'granted'
-                  ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                  : 'border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+              onClick={() => void handleToggleAlerts()}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                notifPermission !== 'granted'
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-500 hover:bg-amber-500/25'
+                  : isPaused
+                  ? 'border-orange-500/40 bg-orange-500/15 text-orange-500 hover:bg-orange-500/25'
+                  : settings.alertsEnabled
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25'
+                  : 'border-red-500/40 bg-red-500/10 text-red-500 hover:bg-red-500/20'
               }`}
+              title="Click to toggle alerts on or off"
             >
-              {notifPermission === 'granted' ? (
+              {notifPermission !== 'granted' ? (
+                <>
+                  <Bell className="h-3.5 w-3.5" />
+                  Enable Alerts
+                </>
+              ) : isPaused ? (
+                <>
+                  <PauseCircle className="h-3.5 w-3.5" />
+                  Paused ({formatCountdown(settings.pausedUntilMs - nowMs)})
+                </>
+              ) : settings.alertsEnabled ? (
                 <>
                   <BellRing className="h-3.5 w-3.5" />
                   Alerts On
                 </>
               ) : (
                 <>
-                  <Bell className="h-3.5 w-3.5" />
-                  Enable Alerts
+                  <BellOff className="h-3.5 w-3.5" />
+                  Alerts Off
                 </>
               )}
+            </button>
+
+            <button
+              onClick={() => setShowSettingsModal(true)}
+              className={`inline-flex items-center justify-center rounded-lg border p-2 transition ${btnSecondary}`}
+              title="Settings"
+              aria-label="Open Settings"
+            >
+              <Settings className="h-4 w-4" />
             </button>
 
             <button
@@ -580,20 +774,55 @@ export default function TrialVaultPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 space-y-6">
-        {/* Debited Warning Banner */}
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
+        {(isPaused || (notifPermission === 'granted' && !settings.alertsEnabled)) && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+              isLight
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : 'border-amber-500/30 bg-amber-950/30 text-amber-200'
+            }`}
+          >
+            <span className="flex items-center gap-2 font-medium">
+              {isPaused ? (
+                <>
+                  <PauseCircle className="h-4 w-4" />
+                  Alerts are paused for {formatCountdown(settings.pausedUntilMs - nowMs)}.
+                </>
+              ) : (
+                <>
+                  <BellOff className="h-4 w-4" />
+                  Notifications are turned off. Click &ldquo;Alerts Off&rdquo; to turn them back on.
+                </>
+              )}
+            </span>
+            <button
+              onClick={() => updateSettings({ alertsEnabled: true, pausedUntilMs: 0 })}
+              className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-zinc-950 hover:bg-amber-400"
+            >
+              Resume Alerts
+            </button>
+          </div>
+        )}
+
         {debitedTrials.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-500/50 bg-red-950/50 p-4">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${
+              isLight
+                ? 'border-red-300 bg-red-50 text-red-900'
+                : 'border-red-500/50 bg-red-950/50 text-red-100'
+            }`}
+          >
             <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-500/20 text-red-400">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-500/20 text-red-500">
                 <Wallet className="h-5 w-5" />
               </div>
               <div>
-                <p className="text-sm font-bold text-red-200">
+                <p className="text-sm font-bold">
                   {formatINR(totalDebited)} debited from your account ({debitedTrials.length}{' '}
                   {debitedTrials.length === 1 ? 'trial' : 'trials'} not cancelled on time)
                 </p>
-                <p className="text-xs text-red-300/80">
+                <p className="text-xs opacity-80">
                   {debitedTrials
                     .map(
                       (t) =>
@@ -614,27 +843,31 @@ export default function TrialVaultPage() {
           </div>
         )}
 
-        {/* Stats */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-            <p className="text-xs text-zinc-400">Active Trials</p>
+          <div className={`rounded-2xl border p-4 ${surface}`}>
+            <p className={`text-xs ${subText}`}>Active Trials</p>
             <p className="mt-1 text-2xl font-bold">{upcomingActiveTrials.length}</p>
           </div>
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-            <p className="text-xs text-zinc-400">At Risk</p>
-            <p className="mt-1 text-2xl font-bold text-amber-300">{formatINR(totalAtRisk)}</p>
+          <div className={`rounded-2xl border p-4 ${surface}`}>
+            <p className={`text-xs ${subText}`}>At Risk</p>
+            <p className="mt-1 text-2xl font-bold text-amber-500">{formatINR(totalAtRisk)}</p>
           </div>
-          <div className="rounded-2xl border border-red-900/60 bg-red-950/25 p-4">
-            <p className="text-xs text-red-300/80">Debited (Missed)</p>
-            <p className="mt-1 text-2xl font-bold text-red-400">{formatINR(totalDebited)}</p>
+          <div
+            className={`rounded-2xl border p-4 ${
+              isLight ? 'border-red-200 bg-red-50/70' : 'border-red-900/60 bg-red-950/25'
+            }`}
+          >
+            <p className={`text-xs ${isLight ? 'text-red-700' : 'text-red-300/80'}`}>
+              Debited (Missed)
+            </p>
+            <p className="mt-1 text-2xl font-bold text-red-500">{formatINR(totalDebited)}</p>
           </div>
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-            <p className="text-xs text-zinc-400">Cancelled & Safe</p>
-            <p className="mt-1 text-2xl font-bold text-emerald-400">{cancelledTrials.length}</p>
+          <div className={`rounded-2xl border p-4 ${surface}`}>
+            <p className={`text-xs ${subText}`}>Cancelled & Safe</p>
+            <p className="mt-1 text-2xl font-bold text-emerald-500">{cancelledTrials.length}</p>
           </div>
         </div>
 
-        {/* Filter Tabs */}
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
@@ -652,7 +885,7 @@ export default function TrialVaultPage() {
                   ? tab.key === 'debited'
                     ? 'bg-red-600 text-white'
                     : 'bg-indigo-600 text-white'
-                  : 'border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                  : `border ${btnSecondary}`
               }`}
             >
               {tab.label}
@@ -660,15 +893,14 @@ export default function TrialVaultPage() {
           ))}
         </div>
 
-        {/* Trial Grid */}
         {loading ? (
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-12 text-center text-sm text-zinc-400">
+          <div className={`rounded-2xl border p-12 text-center text-sm ${surface} ${subText}`}>
             Loading your trials…
           </div>
         ) : filteredTrials.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
-            <p className="text-sm font-medium text-zinc-300">No trials in this view</p>
-            <p className="mt-1 text-xs text-zinc-500">
+          <div className={`rounded-2xl border border-dashed p-12 text-center ${surface}`}>
+            <p className="text-sm font-medium">No trials in this view</p>
+            <p className={`mt-1 text-xs ${subText}`}>
               Add a trial manually or wait for Gmail Auto-Sync.
             </p>
           </div>
@@ -679,7 +911,7 @@ export default function TrialVaultPage() {
               const msLeft = nowMs > 0 ? expiryMs - nowMs : 1;
               const isDebited = trial.status === 'active' && nowMs > 0 && msLeft <= 0;
               const isUrgent =
-                trial.status === 'active' && nowMs > 0 && msLeft > 0 && msLeft <= 2 * 60 * 1000;
+                trial.status === 'active' && nowMs > 0 && msLeft > 0 && msLeft <= leadMs;
               const isCancelled = trial.status === 'cancelled';
 
               return (
@@ -688,18 +920,22 @@ export default function TrialVaultPage() {
                   onClick={() => setSelectedTrial(trial)}
                   className={`cursor-pointer rounded-2xl border p-4 transition ${
                     isDebited
-                      ? 'border-red-500/60 bg-red-950/30 hover:border-red-400'
+                      ? isLight
+                        ? 'border-red-400 bg-red-50 hover:border-red-500'
+                        : 'border-red-500/60 bg-red-950/30 hover:border-red-400'
                       : isUrgent
-                      ? 'animate-pulse border-amber-400/80 bg-amber-950/30'
+                      ? isLight
+                        ? 'animate-pulse border-amber-500 bg-amber-50'
+                        : 'animate-pulse border-amber-400/80 bg-amber-950/30'
                       : isCancelled
-                      ? 'border-zinc-800/70 bg-zinc-900/40 opacity-75'
-                      : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-700'
+                      ? `${surface} opacity-75`
+                      : `${surface} hover:border-indigo-500/50`
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span
                       className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                        CATEGORY_COLORS[trial.category] || CATEGORY_COLORS.apps
+                        categoryColors[trial.category] || categoryColors.apps
                       }`}
                     >
                       {CATEGORY_LABELS[trial.category] || 'Apps'}
@@ -711,7 +947,7 @@ export default function TrialVaultPage() {
                         AUTO-DEBITED
                       </span>
                     ) : isCancelled ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-500">
                         <CheckCircle2 className="h-3 w-3" />
                         Cancelled
                       </span>
@@ -720,6 +956,8 @@ export default function TrialVaultPage() {
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                           isUrgent
                             ? 'bg-amber-500 text-zinc-950'
+                            : isLight
+                            ? 'bg-slate-100 text-slate-700'
                             : 'bg-zinc-800 text-zinc-200'
                         }`}
                       >
@@ -730,39 +968,45 @@ export default function TrialVaultPage() {
                   </div>
 
                   <div className="mt-3">
-                    <h3 className="text-base font-bold text-zinc-100">{trial.title}</h3>
-                    <p className="mt-0.5 text-lg font-extrabold text-white">
+                    <h3 className="text-base font-bold">{trial.title}</h3>
+                    <p className="mt-0.5 text-lg font-extrabold">
                       {formatINR(trial.amount)}
-                      <span className="ml-0.5 text-xs font-medium text-zinc-400">
+                      <span className={`ml-0.5 text-xs font-medium ${subText}`}>
                         {CYCLE_SHORT[trial.billing_cycle] || '/mo'}
                       </span>
                     </p>
                   </div>
 
                   {isDebited ? (
-                    <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/60 p-2.5 text-xs text-red-200">
+                    <div
+                      className={`mt-3 rounded-xl border p-2.5 text-xs ${
+                        isLight
+                          ? 'border-red-200 bg-red-100/70 text-red-900'
+                          : 'border-red-500/40 bg-red-950/60 text-red-200'
+                      }`}
+                    >
                       <p className="font-semibold">
                         {formatINR(trial.amount)} debited from{' '}
                         {trial.payment_method || 'your account'}
                       </p>
-                      <p className="mt-0.5 text-red-300/80">
+                      <p className="mt-0.5 opacity-80">
                         Missed deadline {formatAgo(Math.abs(msLeft))} (
                         {formatDisplayDate(trial.expiry_date)} at{' '}
                         {formatDisplayTime(trial.expiry_time)})
                       </p>
                     </div>
                   ) : (
-                    <div className="mt-3 space-y-1 text-xs text-zinc-400">
+                    <div className={`mt-3 space-y-1 text-xs ${subText}`}>
                       <p>
                         Auto-charge:{' '}
-                        <span className="text-zinc-200">
+                        <span className={isLight ? 'font-medium text-slate-800' : 'text-zinc-200'}>
                           {formatDisplayDate(trial.expiry_date)} at{' '}
                           {formatDisplayTime(trial.expiry_time)}
                         </span>
                       </p>
                       {trial.payment_method && (
                         <p className="flex items-center gap-1.5">
-                          <CreditCard className="h-3.5 w-3.5 text-zinc-500" />
+                          <CreditCard className="h-3.5 w-3.5 opacity-70" />
                           <span className="truncate">{trial.payment_method}</span>
                         </p>
                       )}
@@ -770,20 +1014,22 @@ export default function TrialVaultPage() {
                   )}
 
                   <div
-                    className="mt-4 flex items-center gap-2 border-t border-zinc-800/80 pt-3"
+                    className={`mt-4 flex items-center gap-2 border-t pt-3 ${
+                      isLight ? 'border-slate-200' : 'border-zinc-800/80'
+                    }`}
                     onClick={(e) => e.stopPropagation()}
                   >
                     {!isCancelled ? (
                       <button
                         onClick={() => void handleToggleStatus(trial, 'cancelled')}
-                        className="flex-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                        className="flex-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-xs font-semibold text-emerald-500 hover:bg-emerald-500/20"
                       >
                         {isDebited ? 'Mark Refunded / Cancelled' : 'Mark Cancelled'}
                       </button>
                     ) : (
                       <button
                         onClick={() => void handleToggleStatus(trial, 'active')}
-                        className="flex-1 rounded-lg border border-zinc-700 bg-zinc-800 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-700"
+                        className={`flex-1 rounded-lg border py-1.5 text-xs font-medium ${btnSecondary}`}
                       >
                         Restore Active
                       </button>
@@ -791,7 +1037,7 @@ export default function TrialVaultPage() {
 
                     <button
                       onClick={() => openEdit(trial)}
-                      className="rounded-lg border border-zinc-700 bg-zinc-800 p-1.5 text-zinc-300 hover:bg-zinc-700"
+                      className={`rounded-lg border p-1.5 ${btnSecondary}`}
                       title="Edit trial"
                     >
                       <Edit3 className="h-3.5 w-3.5" />
@@ -799,7 +1045,7 @@ export default function TrialVaultPage() {
 
                     <button
                       onClick={() => downloadICS(trial)}
-                      className="rounded-lg border border-zinc-700 bg-zinc-800 p-1.5 text-zinc-300 hover:bg-zinc-700"
+                      className={`rounded-lg border p-1.5 ${btnSecondary}`}
                       title="Download calendar reminder"
                     >
                       <Calendar className="h-3.5 w-3.5" />
@@ -815,7 +1061,9 @@ export default function TrialVaultPage() {
                     ) : (
                       <button
                         onClick={() => setConfirmDeleteId(trial.id)}
-                        className="rounded-lg border border-zinc-700 bg-zinc-800 p-1.5 text-red-400 hover:bg-red-950/60"
+                        className={`rounded-lg border p-1.5 text-red-500 hover:bg-red-500/10 ${
+                          isLight ? 'border-slate-200 bg-slate-100' : 'border-zinc-700 bg-zinc-800'
+                        }`}
                         title="Delete trial"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -829,11 +1077,289 @@ export default function TrialVaultPage() {
         )}
       </main>
 
-      {/* Money Debited Popup (takes priority over 2-min warning) */}
+      {showSettingsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          onClick={() => setShowSettingsModal(false)}
+        >
+          <div
+            className={`max-h-[90vh] w-full max-w-md space-y-5 overflow-y-auto rounded-2xl border p-6 ${modalSurface}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Settings className="h-5 w-5 text-indigo-500" />
+                <h2 className="text-lg font-bold">Settings</h2>
+              </div>
+              <button
+                onClick={() => setShowSettingsModal(false)}
+                className={`rounded-lg p-1 ${subText} hover:bg-zinc-500/15`}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className={`text-xs font-semibold uppercase tracking-wide ${subText}`}>
+                Theme
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { value: 'light', label: 'Light', icon: Sun },
+                    { value: 'dark', label: 'Dark', icon: Moon },
+                    { value: 'system', label: 'System', icon: Monitor },
+                  ] as const
+                ).map(({ value, label, icon: Icon }) => (
+                  <button
+                    key={value}
+                    onClick={() => updateSettings({ theme: value })}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-semibold transition ${
+                      settings.theme === value
+                        ? 'border-indigo-500 bg-indigo-600 text-white'
+                        : btnSecondary
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className={`text-xs font-semibold uppercase tracking-wide ${subText}`}>
+                Pause Alerts
+              </label>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[
+                  { hours: 0, label: 'Off' },
+                  { hours: 1, label: '1h' },
+                  { hours: 3, label: '3h' },
+                  { hours: 8, label: '8h' },
+                  { hours: 24, label: '24h' },
+                ].map(({ hours, label }) => {
+                  const isActivePause = hours === 0 && !isPaused;
+                  return (
+                    <button
+                      key={hours}
+                      onClick={() =>
+                        updateSettings({
+                          pausedUntilMs: hours === 0 ? 0 : Date.now() + hours * 3600 * 1000,
+                        })
+                      }
+                      className={`rounded-lg border py-1.5 text-xs font-semibold transition ${
+                        isActivePause
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500'
+                          : btnSecondary
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              {isPaused && (
+                <p className="text-[11px] text-amber-500">
+                  Paused for {formatCountdown(settings.pausedUntilMs - nowMs)}.
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className={`mb-1 block font-medium ${subText}`}>
+                  Warn Before Expiry
+                </label>
+                <select
+                  value={settings.leadTimeMinutes}
+                  onChange={(e) =>
+                    updateSettings({ leadTimeMinutes: Number(e.target.value) })
+                  }
+                  className={`w-full rounded-lg border px-2.5 py-2 ${inputCls}`}
+                >
+                  <option value={1}>1 minute before</option>
+                  <option value={2}>2 minutes before</option>
+                  <option value={5}>5 minutes before</option>
+                  <option value={15}>15 minutes before</option>
+                  <option value={60}>1 hour before</option>
+                  <option value={1440}>1 day before</option>
+                </select>
+              </div>
+
+              <div>
+                <label className={`mb-1 block font-medium ${subText}`}>
+                  Auto-Sync Interval
+                </label>
+                <select
+                  value={settings.autoRefreshSec}
+                  onChange={(e) =>
+                    updateSettings({ autoRefreshSec: Number(e.target.value) })
+                  }
+                  className={`w-full rounded-lg border px-2.5 py-2 ${inputCls}`}
+                >
+                  <option value={15}>Every 15 sec</option>
+                  <option value={30}>Every 30 sec</option>
+                  <option value={60}>Every 1 min</option>
+                  <option value={300}>Every 5 min</option>
+                  <option value={0}>Manual only</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className={`mb-1 block font-medium ${subText}`}>
+                  Repeat Alert Count
+                </label>
+                <select
+                  value={settings.maxRepeats}
+                  onChange={(e) =>
+                    updateSettings({ maxRepeats: Number(e.target.value) })
+                  }
+                  className={`w-full rounded-lg border px-2.5 py-2 ${inputCls}`}
+                >
+                  <option value={1}>1 time (once)</option>
+                  <option value={2}>2 times</option>
+                  <option value={3}>3 times</option>
+                  <option value={5}>5 times</option>
+                </select>
+              </div>
+
+              <div>
+                <label className={`mb-1 block font-medium ${subText}`}>
+                  Repeat Every
+                </label>
+                <select
+                  value={settings.repeatIntervalSec}
+                  onChange={(e) =>
+                    updateSettings({ repeatIntervalSec: Number(e.target.value) })
+                  }
+                  className={`w-full rounded-lg border px-2.5 py-2 ${inputCls}`}
+                >
+                  <option value={30}>30 seconds</option>
+                  <option value={60}>1 minute</option>
+                  <option value={300}>5 minutes</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <label className={`text-xs font-semibold uppercase tracking-wide ${subText}`}>
+                Alert Channels
+              </label>
+
+              {(
+                [
+                  {
+                    key: 'osNotifications',
+                    label: 'OS notifications (over other apps)',
+                    icon: BellRing,
+                  },
+                  {
+                    key: 'inAppPopups',
+                    label: 'In-app urgent popup banners',
+                    icon: AlertTriangle,
+                  },
+                  {
+                    key: 'debitAlerts',
+                    label: 'Alert when money is debited',
+                    icon: Wallet,
+                  },
+                  {
+                    key: 'soundEnabled',
+                    label: 'Play alert chime sound',
+                    icon: Volume2,
+                  },
+                ] as const
+              ).map(({ key, label, icon: Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => updateSettings({ [key]: !settings[key] })}
+                  className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left transition ${
+                    isLight
+                      ? 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                      : 'border-zinc-800 bg-zinc-900/60 hover:bg-zinc-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 font-medium">
+                    <Icon className="h-4 w-4 text-indigo-500" />
+                    {label}
+                  </span>
+                  <span
+                    className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition ${
+                      settings[key] ? 'bg-indigo-600' : 'bg-zinc-500/40'
+                    }`}
+                  >
+                    <span
+                      className={`mt-0.5 inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                        settings[key] ? 'translate-x-4.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2 border-t border-zinc-500/20 pt-4 text-xs">
+              <button
+                type="button"
+                onClick={() =>
+                  void sendOSNotification(
+                    'TrialVault Test Alert',
+                    'Your notification settings and sound are working!',
+                    `trialvault-test-${Date.now()}`
+                  )
+                }
+                className="flex-1 rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500"
+              >
+                Send Test Alert
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  alertTrackerRef.current = {};
+                  setDismissedWarnIds([]);
+                  setDismissedDebitIds([]);
+                  setHistoryClearedToast(true);
+                  setTimeout(() => setHistoryClearedToast(false), 2000);
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-3 py-2 font-semibold ${btnSecondary}`}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {historyClearedToast ? 'Cleared!' : 'Re-arm Alerts'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettings(DEFAULT_SETTINGS);
+                try {
+                  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS));
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+              className={`w-full text-center text-[11px] font-medium hover:underline ${subText}`}
+            >
+              Reset all settings to default
+            </button>
+          </div>
+        </div>
+      )}
+
       {debitedPopup && (
-        <div className="fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm rounded-2xl border-2 border-red-500 bg-zinc-950 p-4 shadow-2xl shadow-red-950/80">
+        <div
+          className={`fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm rounded-2xl border-2 border-red-500 p-4 shadow-2xl ${
+            isLight
+              ? 'bg-white text-slate-900 shadow-red-200'
+              : 'bg-zinc-950 text-zinc-100 shadow-red-950/80'
+          }`}
+        >
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 text-red-400">
+            <div className="flex items-center gap-2 text-red-500">
               <Wallet className="h-5 w-5" />
               <span className="text-sm font-extrabold uppercase tracking-wide">
                 Money Debited!
@@ -841,21 +1367,21 @@ export default function TrialVaultPage() {
             </div>
             <button
               onClick={() =>
-                setDismissedDebitIds((prev) => new Set(prev).add(debitedPopup.id))
+                setDismissedDebitIds((prev) => [...prev, debitedPopup.id])
               }
-              className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              className={`rounded-lg p-1 ${subText} hover:bg-zinc-500/15`}
             >
               <X className="h-4 w-4" />
             </button>
           </div>
-          <p className="mt-2 text-sm text-zinc-200">
-            <span className="font-bold text-red-300">{formatINR(debitedPopup.amount)}</span> has
+          <p className="mt-2 text-sm">
+            <span className="font-bold text-red-500">{formatINR(debitedPopup.amount)}</span> has
             been debited from{' '}
-            <span className="font-semibold text-white">
+            <span className="font-semibold">
               {debitedPopup.payment_method || 'your account'}
             </span>{' '}
-            because <span className="font-semibold text-white">{debitedPopup.title}</span> was not
-            cancelled before {formatDisplayTime(debitedPopup.expiry_time)}.
+            because <span className="font-semibold">{debitedPopup.title}</span> was not cancelled
+            before {formatDisplayTime(debitedPopup.expiry_time)}.
           </p>
           <div className="mt-3 flex gap-2">
             <button
@@ -867,9 +1393,9 @@ export default function TrialVaultPage() {
             <button
               onClick={() => {
                 setSelectedTrial(debitedPopup);
-                setDismissedDebitIds((prev) => new Set(prev).add(debitedPopup.id));
+                setDismissedDebitIds((prev) => [...prev, debitedPopup.id]);
               }}
-              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+              className={`rounded-lg border px-3 py-2 text-xs font-semibold ${btnSecondary}`}
             >
               Details
             </button>
@@ -877,11 +1403,16 @@ export default function TrialVaultPage() {
         </div>
       )}
 
-      {/* <= 2 Min Urgent Warning Popup */}
       {!debitedPopup && urgentWarningPopup && (
-        <div className="fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm animate-bounce rounded-2xl border-2 border-amber-400 bg-zinc-950 p-4 shadow-2xl shadow-amber-950/70">
+        <div
+          className={`fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm animate-bounce rounded-2xl border-2 border-amber-400 p-4 shadow-2xl ${
+            isLight
+              ? 'bg-white text-slate-900 shadow-amber-200'
+              : 'bg-zinc-950 text-zinc-100 shadow-amber-950/70'
+          }`}
+        >
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 text-amber-400">
+            <div className="flex items-center gap-2 text-amber-500">
               <AlertTriangle className="h-5 w-5" />
               <span className="text-sm font-extrabold uppercase tracking-wide">
                 Cancel Now!
@@ -889,20 +1420,20 @@ export default function TrialVaultPage() {
             </div>
             <button
               onClick={() =>
-                setDismissedWarnIds((prev) => new Set(prev).add(urgentWarningPopup.id))
+                setDismissedWarnIds((prev) => [...prev, urgentWarningPopup.id])
               }
-              className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              className={`rounded-lg p-1 ${subText} hover:bg-zinc-500/15`}
             >
               <X className="h-4 w-4" />
             </button>
           </div>
-          <p className="mt-2 text-sm text-zinc-200">
-            <span className="font-bold text-white">{urgentWarningPopup.title}</span> expires in{' '}
-            <span className="font-bold text-amber-300">
+          <p className="mt-2 text-sm">
+            <span className="font-bold">{urgentWarningPopup.title}</span> expires in{' '}
+            <span className="font-bold text-amber-500">
               {formatCountdown(getExpiryTimestamp(urgentWarningPopup) - nowMs)}
             </span>
             . Cancel now or{' '}
-            <span className="font-bold text-red-300">
+            <span className="font-bold text-red-500">
               {formatINR(urgentWarningPopup.amount)}
             </span>{' '}
             will be debited from {urgentWarningPopup.payment_method || 'your account'}.
@@ -916,7 +1447,7 @@ export default function TrialVaultPage() {
             </button>
             <button
               onClick={() => setSelectedTrial(urgentWarningPopup)}
-              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+              className={`rounded-lg border px-3 py-2 text-xs font-semibold ${btnSecondary}`}
             >
               How to Cancel
             </button>
@@ -924,36 +1455,35 @@ export default function TrialVaultPage() {
         </div>
       )}
 
-      {/* Detail Drawer */}
       {selectedTrial && (
         <div
           className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-xs"
           onClick={() => setSelectedTrial(null)}
         >
           <div
-            className="h-full w-full max-w-md overflow-y-auto border-l border-zinc-800 bg-zinc-950 p-6 space-y-5"
+            className={`h-full w-full max-w-md space-y-5 overflow-y-auto border-l p-6 ${modalSurface}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span
                   className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                    CATEGORY_COLORS[selectedTrial.category] || CATEGORY_COLORS.apps
+                    categoryColors[selectedTrial.category] || categoryColors.apps
                   }`}
                 >
                   {CATEGORY_LABELS[selectedTrial.category] || 'Apps'}
                 </span>
                 <h2 className="mt-2 text-xl font-bold">{selectedTrial.title}</h2>
-                <p className="text-lg font-extrabold text-indigo-300">
+                <p className="text-lg font-extrabold text-indigo-500">
                   {formatINR(selectedTrial.amount)}
-                  <span className="text-xs font-normal text-zinc-400">
+                  <span className={`text-xs font-normal ${subText}`}>
                     {CYCLE_SHORT[selectedTrial.billing_cycle] || '/mo'}
                   </span>
                 </p>
               </div>
               <button
                 onClick={() => setSelectedTrial(null)}
-                className="rounded-lg border border-zinc-800 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                className={`rounded-lg border p-1.5 ${btnSecondary}`}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -962,8 +1492,14 @@ export default function TrialVaultPage() {
             {selectedTrial.status === 'active' &&
               nowMs > 0 &&
               getExpiryTimestamp(selectedTrial) - nowMs <= 0 && (
-                <div className="rounded-xl border border-red-500/60 bg-red-950/50 p-4 text-sm text-red-200">
-                  <p className="flex items-center gap-2 font-bold text-red-300">
+                <div
+                  className={`rounded-xl border p-4 text-sm ${
+                    isLight
+                      ? 'border-red-300 bg-red-50 text-red-900'
+                      : 'border-red-500/60 bg-red-950/50 text-red-200'
+                  }`}
+                >
+                  <p className="flex items-center gap-2 font-bold text-red-500">
                     <Wallet className="h-4 w-4" />
                     Money Debited from Account
                   </p>
@@ -977,57 +1513,56 @@ export default function TrialVaultPage() {
                 </div>
               )}
 
-            <div className="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs">
+            <div className={`grid grid-cols-2 gap-3 rounded-xl border p-4 text-xs ${surface}`}>
               <div>
-                <p className="text-zinc-500">Started</p>
-                <p className="mt-0.5 font-semibold text-zinc-200">
+                <p className={subText}>Started</p>
+                <p className="mt-0.5 font-semibold">
                   {formatDisplayDate(selectedTrial.start_date)}
                 </p>
               </div>
               <div>
-                <p className="text-zinc-500">Auto-Charge Date</p>
-                <p className="mt-0.5 font-semibold text-zinc-200">
+                <p className={subText}>Auto-Charge Date</p>
+                <p className="mt-0.5 font-semibold">
                   {formatDisplayDate(selectedTrial.expiry_date)} at{' '}
                   {formatDisplayTime(selectedTrial.expiry_time)}
                 </p>
               </div>
               <div>
-                <p className="text-zinc-500">Payment Method</p>
-                <p className="mt-0.5 font-semibold text-zinc-200">
-                  {selectedTrial.payment_method || '—'}
-                </p>
+                <p className={subText}>Payment Method</p>
+                <p className="mt-0.5 font-semibold">{selectedTrial.payment_method || '—'}</p>
               </div>
               <div>
-                <p className="text-zinc-500">Source</p>
-                <p className="mt-0.5 font-semibold text-zinc-200">
-                  {selectedTrial.source || 'Manual'}
-                </p>
+                <p className={subText}>Source</p>
+                <p className="mt-0.5 font-semibold">{selectedTrial.source || 'Manual'}</p>
               </div>
             </div>
 
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              <h3 className={`text-xs font-semibold uppercase tracking-wide ${subText}`}>
                 How to Cancel
               </h3>
-              <p className="mt-1.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-sm leading-relaxed text-zinc-200">
-                {selectedTrial.cancel_instructions ||
-                  'No cancellation instructions saved yet.'}
+              <p className={`mt-1.5 rounded-xl border p-3.5 text-sm leading-relaxed ${surface}`}>
+                {selectedTrial.cancel_instructions || 'No cancellation instructions saved yet.'}
               </p>
             </div>
 
             {selectedTrial.reminders && selectedTrial.reminders.length > 0 && (
               <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                <h3 className={`text-xs font-semibold uppercase tracking-wide ${subText}`}>
                   Scheduled Pre-Charge Alerts
                 </h3>
                 <div className="mt-2 space-y-2">
                   {selectedTrial.reminders.map((r, i) => (
                     <div
                       key={r.id || i}
-                      className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2 text-xs"
+                      className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${surface}`}
                     >
                       <span>{r.days_before}d before expiry</span>
-                      <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] ${
+                          isLight ? 'bg-slate-200 text-slate-700' : 'bg-zinc-800 text-zinc-300'
+                        }`}
+                      >
                         {r.status || 'pending'}
                       </span>
                     </div>
@@ -1039,7 +1574,7 @@ export default function TrialVaultPage() {
             <div className="flex gap-2 pt-2">
               <button
                 onClick={() => openEdit(selectedTrial)}
-                className="flex-1 rounded-lg border border-zinc-700 bg-zinc-800 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-700"
+                className={`flex-1 rounded-lg border py-2 text-xs font-semibold ${btnSecondary}`}
               >
                 Edit Details
               </button>
@@ -1054,14 +1589,13 @@ export default function TrialVaultPage() {
         </div>
       )}
 
-      {/* Add / Edit Modal */}
       {showAddModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
           onClick={() => setShowAddModal(false)}
         >
           <div
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-950 p-6 space-y-4"
+            className={`max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border p-6 ${modalSurface}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1070,15 +1604,21 @@ export default function TrialVaultPage() {
               </h2>
               <button
                 onClick={() => setShowAddModal(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                className={`rounded-lg p-1 ${subText} hover:bg-zinc-500/15`}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {!editingTrial && (
-              <div className="space-y-2 rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-3.5">
-                <label className="text-xs font-semibold text-indigo-300">
+              <div
+                className={`space-y-2 rounded-xl border p-3.5 ${
+                  isLight
+                    ? 'border-indigo-200 bg-indigo-50'
+                    : 'border-indigo-500/30 bg-indigo-950/20'
+                }`}
+              >
+                <label className="text-xs font-semibold text-indigo-500">
                   Paste trial email to auto-fill with AI
                 </label>
                 <textarea
@@ -1086,7 +1626,7 @@ export default function TrialVaultPage() {
                   value={rawEmail}
                   onChange={(e) => setRawEmail(e.target.value)}
                   placeholder="Paste confirmation email text here..."
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 p-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                  className={`w-full rounded-lg border p-2.5 text-xs focus:border-indigo-500 focus:outline-none ${inputCls}`}
                 />
                 <button
                   type="button"
@@ -1101,37 +1641,37 @@ export default function TrialVaultPage() {
             )}
 
             {duplicateWarning && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
                 A trial named <strong>{form.title}</strong> already exists.
               </div>
             )}
 
             {errorMsg && (
-              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-500">
                 {errorMsg}
               </div>
             )}
 
             <form onSubmit={(e) => void handleSave(e)} className="space-y-3 text-xs">
               <div>
-                <label className="mb-1 block text-zinc-400">Title *</label>
+                <label className={`mb-1 block ${subText}`}>Title *</label>
                 <input
                   required
                   value={form.title}
                   onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+                  className={`w-full rounded-lg border px-3 py-2 ${inputCls}`}
                 />
               </div>
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="mb-1 block text-zinc-400">Category</label>
+                  <label className={`mb-1 block ${subText}`}>Category</label>
                   <select
                     value={form.category}
                     onChange={(e) =>
                       setForm({ ...form, category: e.target.value as Category })
                     }
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                    className={`w-full rounded-lg border px-2 py-2 ${inputCls}`}
                   >
                     <option value="ai_dev">AI & Dev Tools</option>
                     <option value="streaming">Streaming</option>
@@ -1140,24 +1680,24 @@ export default function TrialVaultPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-zinc-400">Amount (₹) *</label>
+                  <label className={`mb-1 block ${subText}`}>Amount (₹) *</label>
                   <input
                     required
                     type="number"
                     step="0.01"
                     value={form.amount}
                     onChange={(e) => setForm({ ...form, amount: e.target.value })}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+                    className={`w-full rounded-lg border px-3 py-2 ${inputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-zinc-400">Cycle</label>
+                  <label className={`mb-1 block ${subText}`}>Cycle</label>
                   <select
                     value={form.billing_cycle}
                     onChange={(e) =>
                       setForm({ ...form, billing_cycle: e.target.value as BillingCycle })
                     }
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                    className={`w-full rounded-lg border px-2 py-2 ${inputCls}`}
                   >
                     <option value="monthly">Monthly</option>
                     <option value="yearly">Yearly</option>
@@ -1168,54 +1708,54 @@ export default function TrialVaultPage() {
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="mb-1 block text-zinc-400">Start Date</label>
+                  <label className={`mb-1 block ${subText}`}>Start Date</label>
                   <input
                     type="date"
                     value={form.start_date}
                     onChange={(e) => setForm({ ...form, start_date: e.target.value })}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                    className={`w-full rounded-lg border px-2 py-2 ${inputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-zinc-400">End Date *</label>
+                  <label className={`mb-1 block ${subText}`}>End Date *</label>
                   <input
                     required
                     type="date"
                     value={form.expiry_date}
                     onChange={(e) => setForm({ ...form, expiry_date: e.target.value })}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                    className={`w-full rounded-lg border px-2 py-2 ${inputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-zinc-400">End Time</label>
+                  <label className={`mb-1 block ${subText}`}>End Time</label>
                   <input
                     type="time"
                     value={form.expiry_time}
                     onChange={(e) => setForm({ ...form, expiry_time: e.target.value })}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"
+                    className={`w-full rounded-lg border px-2 py-2 ${inputCls}`}
                   />
                 </div>
               </div>
 
               <div>
-                <label className="mb-1 block text-zinc-400">Payment Method</label>
+                <label className={`mb-1 block ${subText}`}>Payment Method</label>
                 <input
                   value={form.payment_method}
                   onChange={(e) => setForm({ ...form, payment_method: e.target.value })}
                   placeholder="e.g., HDFC Visa ••4219 or UPI Autopay"
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+                  className={`w-full rounded-lg border px-3 py-2 ${inputCls}`}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-zinc-400">How to Cancel</label>
+                <label className={`mb-1 block ${subText}`}>How to Cancel</label>
                 <textarea
                   rows={2}
                   value={form.cancel_instructions}
                   onChange={(e) =>
                     setForm({ ...form, cancel_instructions: e.target.value })
                   }
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+                  className={`w-full rounded-lg border px-3 py-2 ${inputCls}`}
                 />
               </div>
 
@@ -1223,7 +1763,7 @@ export default function TrialVaultPage() {
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="rounded-lg border border-zinc-700 px-4 py-2 font-semibold text-zinc-300 hover:bg-zinc-800"
+                  className={`rounded-lg border px-4 py-2 font-semibold ${btnSecondary}`}
                 >
                   Cancel
                 </button>
