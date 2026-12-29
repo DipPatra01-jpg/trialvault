@@ -1,15 +1,22 @@
 import { NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/lib/supabase';
+import { createSupabaseServer } from '@/lib/supabase-server';
 
-// PATCH /api/trials/:id — update status or edit trial details
 export async function PATCH(
-  req: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  const body = await req.json();
+  const supabase = await createSupabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  const allowedFields: Record<string, unknown> = {};
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const body = await request.json();
+  const allowed: Record<string, unknown> = {};
   const keys = [
     'title',
     'category',
@@ -24,34 +31,50 @@ export async function PATCH(
   ];
 
   for (const key of keys) {
-    if (body[key] !== undefined) {
-      allowedFields[key] = key === 'amount' ? Number(body[key] || 0) : body[key];
-    }
+    if (key in body) allowed[key] = body[key];
+  }
+  if ('cancel_instructions' in body && !('cancel_notes' in body)) {
+    allowed.cancel_notes = body.cancel_instructions;
   }
 
-  const { data, error } = await supabaseAdmin
+  const { data, error } = await supabase
     .from('trials')
-    .update(allowedFields)
+    .update(allowed)
     .eq('id', id)
-    .select('*, reminders(*)')
+    .eq('user_id', user.id)
+    .select()
     .single();
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
+
   return NextResponse.json({ data });
 }
 
-// DELETE /api/trials/:id — remove a trial
 export async function DELETE(
-  _req: Request,
+  _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
+  const supabase = await createSupabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  const { error } = await supabaseAdmin.from('trials').delete().eq('id', id);
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const { error } = await supabase
+    .from('trials')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', user.id);
+
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
-  return NextResponse.json({ deleted: true });
+
+  return NextResponse.json({ ok: true });
 }
