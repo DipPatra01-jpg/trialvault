@@ -58,7 +58,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const defaultUserId = process.env.DEFAULT_USER_ID || null;
+    const defaultUserId = (process.env.DEFAULT_USER_ID || '').trim() || null;
     const payload = await request.json();
     const subject = String(payload.subject || '').trim();
     const bodyText = String(payload.body || '').trim();
