@@ -10,6 +10,7 @@ const ALLOWED_MIME = new Set([
 ]);
 
 type ExtractedTrial = {
+  is_subscription_or_invoice: boolean;
   title: string;
   category: 'ai_dev' | 'streaming' | 'shopping' | 'apps';
   amount: number;
@@ -57,6 +58,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const defaultUserId = process.env.DEFAULT_USER_ID || null;
     const payload = await request.json();
     const subject = String(payload.subject || '').trim();
     const bodyText = String(payload.body || '').trim();
@@ -86,18 +88,22 @@ export async function POST(request: Request) {
     const ai = new GoogleGenAI({ apiKey });
     const today = getTodayIST();
 
-    const prompt = `Extract the subscription, free trial, membership, or renewal invoice details from this email and attached PDF/image (if provided).
+    const prompt = `Analyze this email and attached PDF/image (if provided).
+First decide if it is a REAL free trial, active subscription, auto-renewal notice, membership, or renewal invoice for a specific user account.
+Promotional sales emails ("40% off", "Black Friday", "Cyber Monday"), newsletters, blog digests, terms-of-service updates, and generic marketing MUST return "is_subscription_or_invoice": false.
+
 Return ONLY valid JSON with these exact keys (no markdown fences, no commentary):
 {
-  "title": "Brand or service name (e.g. The Fitness World, Raycast Pro)",
+  "is_subscription_or_invoice": true or false,
+  "title": "Brand or service name",
   "category": "ai_dev" | "streaming" | "shopping" | "apps",
   "amount": number (numeric amount in INR without currency symbol, 0 if missing),
   "billing_cycle": "monthly" | "yearly" | "weekly",
   "payment_method": string or null,
-  "start_date": "YYYY-MM-DD" (exact start/invoice date from text or PDF; never change the year),
-  "expiry_date": "YYYY-MM-DD" (exact end/expiry/renewal date from text or PDF; if only duration like '1 month' or '3 months' is shown, calculate from start_date; if missing, default to start_date + 30 days),
+  "start_date": "YYYY-MM-DD",
+  "expiry_date": "YYYY-MM-DD" (exact end/expiry/renewal date from text or PDF; never shift the year),
   "expiry_time": "HH:MM" (24-hour format; default "23:59" if not stated),
-  "cancel_notes": "Short instructions on how to cancel or renew, including invoice number if present"
+  "cancel_notes": "Short cancellation/renewal instructions including invoice number if present"
 }
 
 Today's date (IST): ${today}
@@ -136,9 +142,37 @@ ${combinedText}`;
 
     const parsed = JSON.parse(cleaned) as Partial<ExtractedTrial>;
 
+    if (parsed.is_subscription_or_invoice === false) {
+      return NextResponse.json(
+        { ok: true, skipped: true, reason: 'Promotional/newsletter email' },
+        { status: 200 }
+      );
+    }
+
+    const title = (parsed.title || subject || 'Untitled Trial').trim();
     const startDate = normalizeDate(parsed.start_date, today);
     const expiryDate = normalizeDate(parsed.expiry_date, addDays(startDate, 30));
     const expiryTime = normalizeTime(parsed.expiry_time);
+
+    // Duplicate check
+    let dupQuery = supabaseAdmin
+      .from('trials')
+      .select('id')
+      .ilike('title', title)
+      .eq('expiry_date', expiryDate)
+      .limit(1);
+
+    if (defaultUserId) {
+      dupQuery = dupQuery.eq('user_id', defaultUserId);
+    }
+
+    const { data: existing } = await dupQuery;
+    if (existing && existing.length > 0) {
+      return NextResponse.json(
+        { ok: true, skipped: true, reason: 'Duplicate trial', existing_id: existing[0].id },
+        { status: 200 }
+      );
+    }
 
     const category: ExtractedTrial['category'] =
       parsed.category &&
@@ -152,12 +186,12 @@ ${combinedText}`;
         ? parsed.billing_cycle
         : 'monthly';
 
-    const title = (parsed.title || subject || 'Untitled Trial').trim();
     const amount = Number(parsed.amount);
 
     const { data: inserted, error: insertError } = await supabaseAdmin
       .from('trials')
       .insert({
+        user_id: defaultUserId,
         title,
         category,
         amount: Number.isFinite(amount) ? amount : 0,
