@@ -194,7 +194,7 @@ ${textBody}`;
           typeof extracted.amount === 'number' ? extracted.amount : null,
         billing_cycle: extracted.billing_cycle || 'monthly',
         payment_method: extracted.payment_method || null,
-        start_date: extracted.start_date || null,
+        start_date: extracted.start_date || new Date().toISOString().slice(0, 10),
         expiry_date: expiryDate,
         expiry_time: extracted.expiry_time || '23:59',
         source: 'email_webhook',
