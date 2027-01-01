@@ -1,6 +1,6 @@
-import { NextResponse } from 'next/server';
+﻿import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
-import { createSupabaseServer } from '@/lib/supabase-server';
+import { getAuthedSupabase } from '@/lib/supabase-auth';
 import { supabaseAdmin } from '@/lib/supabase';
 
 const DAILY_LIMIT = 15;
@@ -24,11 +24,8 @@ function addDays(dateStr: string, days: number): string {
 
 export async function POST(request: Request) {
   try {
-    // 1. Require logged-in user
-    const supabase = await createSupabaseServer();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    // 1. Require logged-in user (cookie OR Bearer token from Chrome extension)
+    const { user } = await getAuthedSupabase(request);
 
     if (!user) {
       return NextResponse.json({ error: 'Please sign in first.' }, { status: 401 });
