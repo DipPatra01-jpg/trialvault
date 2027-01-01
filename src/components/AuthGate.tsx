@@ -1,405 +1,264 @@
 ﻿'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { usePathname } from 'next/navigation';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { createBrowserClient } from '@supabase/ssr';
-import type { User } from '@supabase/supabase-js';
+import { usePathname } from 'next/navigation';
 import {
-  ArrowLeft,
-  Bell,
+  ShieldAlert,
+  LogOut,
   Eye,
   EyeOff,
-  Lock,
-  LogOut,
-  Mail,
-  ShieldCheck,
   Sparkles,
+  BellRing,
+  Lock,
 } from 'lucide-react';
+import { createSupabaseBrowser } from '@/lib/supabase-browser';
 
-type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset';
+type AuthMode = 'login' | 'signup' | 'forgot' | 'reset';
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const isPublicRoute = pathname === '/privacy';
-
-  const supabase = useMemo(
-    () =>
-      createBrowserClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL!,
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-      ),
-    []
-  );
-
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState<AuthMode>('signin');
-
+  const [supabase] = useState(() => createSupabaseBrowser());
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-
-  const [submitting, setSubmitting] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<AuthMode>('signup');
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    let mounted = true;
-
     supabase.auth.getUser().then(({ data }) => {
-      if (!mounted) return;
-      setUser(data.user ?? null);
-      setLoading(false);
+      setUserEmail(data.user?.email ?? null);
+      setChecking(false);
     });
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (!mounted) return;
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
-        setUser(session?.user ?? null);
+        setUserEmail(session?.user?.email ?? null);
         setMode('reset');
-        setError(null);
+        setError('');
         setMessage('Enter a new password for your TrialVault account.');
-        setLoading(false);
+        setChecking(false);
         return;
       }
-      setUser(session?.user ?? null);
+      setUserEmail(session?.user?.email ?? null);
       if (event === 'SIGNED_OUT') {
-        setMode('signin');
+        setMode('login');
       }
-      setLoading(false);
+      setChecking(false);
     });
 
-    return () => {
-      mounted = false;
-      subscription.unsubscribe();
-    };
+    return () => listener.subscription.unsubscribe();
   }, [supabase]);
 
-  if (isPublicRoute) {
+  // Allow public pages (like /privacy) without forcing login
+  if (pathname === '/privacy') {
     return <>{children}</>;
   }
 
-  function switchMode(next: AuthMode) {
+  const switchMode = (next: AuthMode) => {
     setMode(next);
-    setError(null);
-    setMessage(null);
-  }
+    setError('');
+    setMessage('');
+  };
 
-  async function handleSubmit(e: React.FormEvent) {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setMessage(null);
-    setSubmitting(true);
+    setBusy(true);
+    setError('');
+    setMessage('');
 
     try {
-      const origin =
-        typeof window !== 'undefined' ? window.location.origin : '';
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
 
-      if (mode === 'signin') {
-        const { error: signInError } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-        if (signInError) throw signInError;
-      } else if (mode === 'signup') {
-        const { data, error: signUpError } = await supabase.auth.signUp({
-          email: email.trim(),
+      if (mode === 'signup') {
+        const { data, error: err } = await supabase.auth.signUp({
+          email,
           password,
           options: {
             emailRedirectTo: `${origin}/`,
           },
         });
-        if (signUpError) throw signUpError;
+        if (err) throw err;
         if (!data.session) {
-          setMessage(
-            'Account created! Check your email inbox (and spam folder) for the confirmation link.'
-          );
+          setMessage('Account created! Check your email to confirm, then log in.');
         }
+      } else if (mode === 'login') {
+        const { error: err } = await supabase.auth.signInWithPassword({ email, password });
+        if (err) throw err;
       } else if (mode === 'forgot') {
-        const { error: resetError } = await supabase.auth.resetPasswordForEmail(
-          email.trim(),
-          {
-            redirectTo: `${origin}/`,
-          }
-        );
-        if (resetError) throw resetError;
+        const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: `${origin}/`,
+        });
+        if (err) throw err;
         setMessage(
-          'If an account exists for that email, a password reset link is on its way. Check your inbox and spam folder.'
+          'If an account exists for that email, a password reset link has been sent. Check your inbox and spam folder.'
         );
       } else if (mode === 'reset') {
-        if (newPassword.length < 6) {
+        if (password.length < 6) {
           throw new Error('Password must be at least 6 characters.');
         }
-        if (newPassword !== confirmPassword) {
+        if (password !== confirmPassword) {
           throw new Error('Passwords do not match.');
         }
-        const { error: updateError } = await supabase.auth.updateUser({
-          password: newPassword,
-        });
-        if (updateError) throw updateError;
-        setNewPassword('');
+        const { error: err } = await supabase.auth.updateUser({ password });
+        if (err) throw err;
+        setPassword('');
         setConfirmPassword('');
-        setMode('signin');
-        setMessage('Password updated successfully! Opening your vault...');
+        setMode('login');
+        setMessage('Password updated! Opening your vault…');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong.');
+      setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
-  }
+  };
 
-  async function handleSignOut() {
-    await supabase.auth.signOut();
-    setEmail('');
-    setPassword('');
-    switchMode('signin');
-  }
-
-  if (loading) {
+  if (checking) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-300">
-        <div className="animate-pulse text-sm tracking-wide">
-          Loading TrialVault...
-        </div>
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-sm text-zinc-400">
+        Loading TrialVault…
       </div>
     );
   }
 
-  if (user && mode !== 'reset') {
+  if (!userEmail || mode === 'reset') {
     return (
-      <div className="min-h-screen flex flex-col">
-        <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur px-4 py-2.5">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              <span>TrialVault</span>
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 py-12 text-zinc-100">
+        <div className="mx-auto grid w-full max-w-4xl items-center gap-10 md:grid-cols-2">
+          {/* Left: Public Landing Hero */}
+          <div className="space-y-6">
+            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs font-medium text-indigo-300">
+              <ShieldAlert className="h-3.5 w-3.5" />
+              Stop surprise auto-renewals
             </div>
-            <div className="flex items-center gap-3">
-              <span className="hidden sm:inline text-xs text-slate-400 truncate max-w-[220px]">
-                {user.email}
-              </span>
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition cursor-pointer"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                Sign Out
-              </button>
+
+            <h1 className="text-4xl font-extrabold tracking-tight text-white sm:text-5xl">
+              Never pay for a forgotten free trial again.
+            </h1>
+
+            <p className="text-sm leading-relaxed text-zinc-400">
+              TrialVault extracts renewal dates, amounts, and cancellation steps from trial
+              emails and PDF invoices — then tracks live countdowns and alerts you before money
+              leaves your account.
+            </p>
+
+            <div className="space-y-3 text-sm text-zinc-300">
+              <div className="flex items-start gap-2.5">
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400" />
+                <span>Paste any email or invoice PDF to auto-fill details in seconds.</span>
+              </div>
+              <div className="flex items-start gap-2.5">
+                <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Live countdowns, urgent popups, OS alerts, and `.ics` calendar export.</span>
+              </div>
+              <div className="flex items-start gap-2.5">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>100% private per-user vault protected by Row Level Security.</span>
+              </div>
             </div>
+
+            <p className="text-xs text-zinc-500">
+              By creating an account, you agree to our{' '}
+              <Link href="/privacy" className="text-indigo-400 underline hover:text-indigo-300">
+                Privacy Policy
+              </Link>
+              .
+            </p>
           </div>
-        </header>
-        <div className="flex-1">{children}</div>
-      </div>
-    );
-  }
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
-        {/* Left: Product Pitch */}
-        <div className="space-y-5">
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Private Free Trial & Subscription Vault
-          </div>
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
-            Never get hit by an auto-renewal charge again.
-          </h1>
-          <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-            Paste any trial confirmation email or upload a PDF invoice.
-            TrialVault extracts the expiry date, tracks live countdowns, and
-            alerts you before money leaves your card.
-          </p>
-          <ul className="space-y-3 text-sm text-slate-300">
-            <li className="flex items-start gap-2.5">
-              <Sparkles className="h-4 w-4 text-emerald-400 mt-0.5 shrink-0" />
-              <span>AI extraction for emails, PDFs, and invoice screenshots</span>
-            </li>
-            <li className="flex items-start gap-2.5">
-              <Bell className="h-4 w-4 text-emerald-400 mt-0.5 shrink-0" />
-              <span>Live countdowns, browser alerts, and auto-debited flags</span>
-            </li>
-            <li className="flex items-start gap-2.5">
-              <Lock className="h-4 w-4 text-emerald-400 mt-0.5 shrink-0" />
-              <span>Row-level security â€” only you can see your saved trials</span>
-            </li>
-          </ul>
-          <p className="text-xs text-slate-500">
-            By signing up, you agree to our{' '}
-            <Link
-              href="/privacy"
-              className="underline hover:text-slate-300 transition"
-            >
-              Privacy Policy
-            </Link>
-            .
-          </p>
-        </div>
-
-        {/* Right: Auth Card */}
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 shadow-2xl">
-          {(mode === 'signin' || mode === 'signup') && (
-            <div className="mb-5 grid grid-cols-2 rounded-xl bg-slate-950 p-1 border border-slate-800">
-              <button
-                type="button"
-                onClick={() => switchMode('signin')}
-                className={`rounded-lg py-2 text-xs font-semibold transition cursor-pointer ${
-                  mode === 'signin'
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode('signup')}
-                className={`rounded-lg py-2 text-xs font-semibold transition cursor-pointer ${
-                  mode === 'signup'
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Create Account
-              </button>
-            </div>
-          )}
-
-          {mode === 'forgot' && (
-            <div className="mb-5">
-              <button
-                type="button"
-                onClick={() => switchMode('signin')}
-                className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white mb-3 cursor-pointer"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to Sign In
-              </button>
-              <h2 className="text-lg font-semibold text-white">
-                Reset your password
-              </h2>
-              <p className="text-xs text-slate-400 mt-1">
-                Enter your account email and we&apos;ll send you a reset link.
-              </p>
-            </div>
-          )}
-
-          {mode === 'reset' && (
-            <div className="mb-5">
-              <h2 className="text-lg font-semibold text-white">
-                Choose a new password
-              </h2>
-              <p className="text-xs text-slate-400 mt-1">
-                Set a strong password (at least 6 characters) for your vault.
-              </p>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {mode !== 'reset' && (
+          {/* Right: Sign Up / Sign In Card */}
+          <div className="w-full space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-6 shadow-xl">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/20 text-indigo-400">
+                <ShieldAlert className="h-5 w-5" />
+              </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Email
-                </label>
-                <div className="relative">
-                  <Mail className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <h2 className="text-lg font-bold">TrialVault</h2>
+                <p className="text-xs text-zinc-400">
+                  {mode === 'login'
+                    ? 'Sign in to your private vault'
+                    : mode === 'signup'
+                    ? 'Create your free account'
+                    : mode === 'forgot'
+                    ? 'Reset your password'
+                    : 'Choose a new password'}
+                </p>
+              </div>
+            </div>
+
+            {error && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                {error}
+              </div>
+            )}
+            {message && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                {message}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-sm">
+              {mode !== 'reset' && (
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">Email</label>
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 pl-9 pr-3 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-zinc-100 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
-              </div>
-            )}
+              )}
 
-            {(mode === 'signin' || mode === 'signup') && (
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-medium text-slate-300">
-                    Password
-                  </label>
-                  {mode === 'signin' && (
-                    <button
-                      type="button"
-                      onClick={() => switchMode('forgot')}
-                      className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
-                    >
-                      Forgot password?
-                    </button>
-                  )}
-                </div>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 pr-10 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {mode === 'reset' && (
-              <>
+              {mode !== 'forgot' && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    New Password
-                  </label>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="block text-xs text-zinc-400">
+                      {mode === 'reset' ? 'New password' : 'Password'}
+                    </label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => switchMode('forgot')}
+                        className="text-xs text-indigo-400 hover:text-indigo-300"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
                   <div className="relative">
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
                       minLength={6}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
                       placeholder="At least 6 characters"
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 pr-10 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 pr-10 text-zinc-100 focus:border-indigo-500 focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={
-                        showPassword ? 'Hide password' : 'Show password'
-                      }
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                      className="absolute inset-y-0 right-0 flex items-center px-3 text-zinc-400 hover:text-zinc-200"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                     >
-                      {showPassword ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
                 </div>
+              )}
+
+              {mode === 'reset' && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Confirm New Password
-                  </label>
+                  <label className="mb-1 block text-xs text-zinc-400">Confirm new password</label>
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
@@ -407,44 +266,67 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Repeat new password"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-zinc-100 focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
-              </>
-            )}
+              )}
 
-            {error && (
-              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                {error}
-              </div>
-            )}
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {busy
+                  ? 'Please wait…'
+                  : mode === 'login'
+                  ? 'Sign In'
+                  : mode === 'signup'
+                  ? 'Create Free Account'
+                  : mode === 'forgot'
+                  ? 'Send Reset Link'
+                  : 'Update Password'}
+              </button>
+            </form>
 
-            {message && (
-              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-                {message}
-              </div>
+            {mode !== 'reset' && (
+              <button
+                type="button"
+                onClick={() =>
+                  switchMode(mode === 'login' ? 'signup' : 'login')
+                }
+                className="w-full text-center text-xs text-zinc-400 hover:text-zinc-200"
+              >
+                {mode === 'forgot'
+                  ? 'Back to Sign in'
+                  : mode === 'login'
+                  ? "Don't have an account? Sign up"
+                  : 'Already have an account? Sign in'}
+              </button>
             )}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full rounded-lg bg-emerald-500 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60 transition cursor-pointer"
-            >
-              {submitting
-                ? 'Please wait...'
-                : mode === 'signin'
-                ? 'Sign In'
-                : mode === 'signup'
-                ? 'Create Account'
-                : mode === 'forgot'
-                ? 'Send Reset Link'
-                : 'Update Password'}
-            </button>
-          </form>
+          </div>
         </div>
       </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-3 border-b border-zinc-800/70 bg-zinc-950 px-4 py-1.5 text-[11px] text-zinc-400">
+        <Link href="/privacy" className="hover:text-zinc-200">
+          Privacy
+        </Link>
+        <div className="flex items-center gap-3">
+          <span>Signed in as {userEmail}</span>
+          <button
+            onClick={() => void supabase.auth.signOut()}
+            className="inline-flex items-center gap-1 rounded-md border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
+          >
+            <LogOut className="h-3 w-3" />
+            Sign out
+          </button>
+        </div>
+      </div>
+      {children}
     </div>
   );
 }
-
-export default AuthGate;
