@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { usePathname } from 'next/navigation';
@@ -19,7 +19,7 @@ import {
 
 type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset';
 
-export default function AuthGate({ children }: { children: React.ReactNode }) {
+export function AuthGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isPublicRoute = pathname === '/privacy';
 
@@ -228,7 +228,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
             </li>
             <li className="flex items-start gap-2.5">
               <Lock className="h-4 w-4 text-emerald-400 mt-0.5 shrink-0" />
-              <span>Row-level security — only you can see your saved trials</span>
+              <span>Row-level security â€” only you can see your saved trials</span>
             </li>
           </ul>
           <p className="text-xs text-slate-500">
@@ -345,7 +345,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 pr-10 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                   />
                   <button
@@ -446,3 +446,5 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
+
+export default AuthGate;
