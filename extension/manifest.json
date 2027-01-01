@@ -1,0 +1,26 @@
+﻿{
+  "manifest_version": 3,
+  "name": "TrialVault — 1-Click Gmail Saver",
+  "version": "1.0.0",
+  "description": "Save any free trial or invoice email from Gmail straight into your private TrialVault account in one click.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://mail.google.com/*",
+    "https://trialvault-omega.vercel.app/*",
+    "https://*.supabase.co/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "TrialVault"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://mail.google.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
