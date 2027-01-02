@@ -56,7 +56,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }, [supabase]);
 
   // Allow public pages (like /privacy) without forcing login
-  if (pathname === '/privacy') {
+  if (pathname === '/privacy' || pathname === '/reset-password') {
     return <>{children}</>;
   }
 
@@ -91,9 +91,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         const { error: err } = await supabase.auth.signInWithPassword({ email, password });
         if (err) throw err;
       } else if (mode === 'forgot') {
-        const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-          redirectTo: `${origin}/`,
-        });
+        const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: `/reset-password` });
         if (err) throw err;
         setMessage(
           'If an account exists for that email, a password reset link has been sent. Check your inbox and spam folder.'
@@ -330,3 +328,4 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
+
