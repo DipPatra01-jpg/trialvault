@@ -80,7 +80,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           email,
           password,
           options: {
-            emailredirectTo: `${origin}/reset-password`,
+            emailRedirectTo: `${origin}/`,
           },
         });
         if (err) throw err;
@@ -91,7 +91,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         const { error: err } = await supabase.auth.signInWithPassword({ email, password });
         if (err) throw err;
       } else if (mode === 'forgot') {
-        const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: `/reset-password` });
+        const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: `${origin}/reset-password` });
         if (err) throw err;
         setMessage(
           'If an account exists for that email, a password reset link has been sent. Check your inbox and spam folder.'
@@ -328,5 +328,6 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
+
 
 
