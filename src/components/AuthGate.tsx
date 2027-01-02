@@ -80,7 +80,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           email,
           password,
           options: {
-            emailRedirectTo: `${origin}/`,
+            emailredirectTo: `${origin}/reset-password`,
           },
         });
         if (err) throw err;
@@ -328,4 +328,5 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
+
 
